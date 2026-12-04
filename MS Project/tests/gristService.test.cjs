@@ -1060,3 +1060,79 @@ test("l'édition d'une date transmet la tâche déjà affichée, sans la faire r
     "handleDateCellEdit doit passer la ligne MS Project du cache"
   );
 });
+
+/* ---------- Colonne « Planning » : éléments de Planning Projet reliés aux tâches ---------- */
+
+const LINKED_ELEMENT = {
+  uniqueNumber: "42",
+  rowId: 1,
+  number: "001",
+  name: "RDC",
+  zone: "Zone A",
+  typeDoc: "COFFRAGE",
+  service: "Structure",
+};
+
+test("colonne Planning : Planning_Projet est lu par filtre sur le nom du planning", async () => {
+  const { harness, service } = await loadSyncService({
+    planning: [
+      linkedPlanningRow({ Service: "Structure" }),
+      linkedPlanningRow({ id: 2, Service: "Structure", Ligne_planning: "" }),
+    ],
+  });
+
+  const links = await service.fetchPlanningLinks("Planning A");
+
+  assert.deepEqual(links, [LINKED_ELEMENT]);
+  assert.deepEqual(restCallsOn(harness, "Planning_Projet"), [
+    { filter: { Nom_XML: ["Planning A"] } },
+  ]);
+  assert.equal(fetchCallsOn(harness, "Planning_Projet"), 0, "aucune lecture de la table entière");
+  assert.deepEqual(harness.actionBatches, [], "simple lecture");
+});
+
+test("colonne Planning : un élément relié à un autre planning n'est pas rendu, même table lue en entier", async () => {
+  const { harness, service } = await loadSyncService({
+    planning: [
+      linkedPlanningRow({ Service: "Structure" }),
+      linkedPlanningRow({ id: 2, Service: "Structure", Nom_XML: "Planning B" }),
+    ],
+    options: { restHiddenTables: ["Planning_Projet"] },
+  });
+
+  const links = await service.fetchPlanningLinks("Planning A");
+
+  assert.equal(fetchCallsOn(harness, "Planning_Projet"), 1, "jeton REST aveugle : table relue");
+  assert.deepEqual(links, [LINKED_ELEMENT]);
+});
+
+test("colonne Planning : le nom de l'élément est lu dans Tache quand Taches n'existe pas", async () => {
+  const row = linkedPlanningRow({ Service: "Structure", Tache: "Voile" });
+  delete row.Taches;
+  const { service } = await loadSyncService({ planning: [row] });
+
+  const links = await service.fetchPlanningLinks("Planning A");
+
+  assert.equal(links[0].name, "Voile");
+});
+
+test("colonne Planning : sans nom de planning, rien n'est lu", async () => {
+  const { harness, service } = await loadSyncService();
+
+  assert.deepEqual(await service.fetchPlanningLinks(""), []);
+  assert.deepEqual(restCallsOn(harness, "Planning_Projet"), []);
+  assert.equal(fetchCallsOn(harness, "Planning_Projet"), 0);
+});
+
+test("colonne Planning : lien avec Planning_Projet désactivé, rien n'est lu", async () => {
+  const harness = createGristHarness({
+    MsProjectNom: { id: [], Nom: [] },
+    MsProject: emptyMsProjectTable(),
+    Planning_Projet: toColumns([linkedPlanningRow()]),
+  });
+  const service = await loadService({ grist: harness.grist, fetch: harness.fetch });
+
+  assert.deepEqual(await service.fetchPlanningLinks("Planning A"), []);
+  assert.deepEqual(harness.restCalls, []);
+  assert.deepEqual(harness.fetchCalls, []);
+});

@@ -392,3 +392,53 @@ test("un nouvel appui termine d'abord le glisser resté ouvert", () => {
   assert.deepEqual(calls, ["start", ["resize", 64], ["end", true], "start"]);
   assert.deepEqual(storedWidths(), { task: 260 });
 });
+
+// Un autre tableau (MS Project) branche le même réglage sur ses propres colonnes, mémorisées à
+// part : ni les colonnes ni les largeurs du planning Structure ne s'y mêlent.
+test("un autre tableau a des poignées sur ses colonnes et mémorise ses largeurs sous sa clé", () => {
+  const columns = [
+    { key: "id", label: "No" },
+    { key: "planning-link", label: "Planning Projet" },
+  ];
+  const storage = fakeStorage({
+    "ms-project.column-widths": JSON.stringify({ id: 70 }),
+    ...stored({ task: 400 }),
+  });
+  const env = createFakeEnvironment();
+  const root = env.doc.documentElement;
+  root.style = fakeStyle();
+  const header = new FakeElement("div", "ms-project-header-left");
+  const cells = new Map(columns.map(({ key }) => [key, header.appendChild(new FakeElement("div", `hcol c-${key}`))]));
+  const defaults = { id: 56, "planning-link": 140 };
+  const defaultsSeen = [];
+  bindPlanningColumnResize({
+    header,
+    root,
+    doc: env.doc,
+    storage,
+    columns,
+    storageKey: "ms-project.column-widths",
+    readWidth: (key) => Number.parseFloat(root.style.getPropertyValue(`--col-${key}`)) || defaults[key],
+    fitWidths: ({ custom, defaults: seen }) => {
+      defaultsSeen.push(seen);
+      return custom;
+    },
+  });
+
+  assert.equal(root.style.getPropertyValue("--col-id"), "70px");
+  assert.equal(root.style.getPropertyValue("--col-task"), "", "réglage du planning Structure appliqué");
+  assert.deepEqual(defaultsSeen, [defaults]);
+
+  const handle = cells.get("planning-link").children.find((child) => child.classList.contains("planning-col-resize"));
+  assert.ok(handle, "pas de poignée sur la colonne Planning Projet");
+  assert.match(handle.title, /« Planning Projet »/);
+  drag(handle, 200, 260);
+  dispatch(handle, "pointerup", { clientX: 260, pointerId: 7 });
+  assert.equal(root.style.getPropertyValue("--col-planning-link"), "200px");
+  assert.deepEqual(JSON.parse(storage.getItem("ms-project.column-widths")), { id: 70, "planning-link": 200 });
+  assert.deepEqual(JSON.parse(storage.getItem(COLUMN_WIDTHS_STORAGE_KEY)), { task: 400 });
+
+  dispatch(handle, "dblclick", {});
+  assert.equal(root.style.getPropertyValue("--col-planning-link"), "");
+  assert.deepEqual(JSON.parse(storage.getItem("ms-project.column-widths")), { id: 70 });
+});

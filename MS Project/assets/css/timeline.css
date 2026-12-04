@@ -161,3 +161,65 @@
 #msProjectTimeline .group-row-grid.row-text-white > .editable-date-cell.is-editing-date {
   color: var(--text-main) !important;
 }
+
+/* Colonne « Planning Projet » : l'élément de Planning Projet relié à la tâche, ou « … » s'il y
+   en a plusieurs ; la liste s'affiche au survol. Le texte garde la couleur de la ligne (blanc
+   sur les sections bleu foncé). */
+#msProjectTimeline .group-row-grid > .cell-planning-link.has-planning-links {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+
+html:not(.ms-row-dragging) #msProjectTimeline .group-row-grid > .cell-planning-link.has-planning-links {
+  cursor: help !important;
+}
+
+/* « … » : assez gros pour se voir, sans soulignement sous les points. */
+#msProjectTimeline .group-row-grid > .cell-planning-link.has-several-planning-links {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 2px;
+  text-decoration: none;
+}
+
+/* Largeur réglable des colonnes : poignée sur le bord droit de chaque titre, la même que dans
+   Planning Projet (ajoutée par ui/columnWidths.js, qui reprend le réglage de Planning Projet). */
+.ms-project-header-left .hcol {
+  position: relative;
+}
+
+.planning-col-resize {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+/* Repère discret entre deux titres, à la même hauteur quel que soit le nombre de lignes du titre. */
+.planning-col-resize::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 0;
+  width: 1px;
+  height: 16px;
+  background: #cbd5e1;
+  transform: translateY(-50%);
+}
+
+.planning-col-resize:hover::after,
+html.is-planning-col-resizing .planning-col-resize:active::after {
+  width: 2px;
+  background: #0a4f99;
+}
+
+/* Pendant le glisser d'une colonne : curseur de largeur partout, pas de sélection de texte. */
+html.is-planning-col-resizing,
+html.is-planning-col-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}

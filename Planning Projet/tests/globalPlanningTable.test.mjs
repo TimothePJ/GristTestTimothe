@@ -55,7 +55,7 @@ const TOTALS = { linkedFloors: 3, unlinkedFloors: 1, synthese: 1, missing: 0, st
 function setup({ stored = null, clientWidth = 0 } = {}) {
   const { doc, win } = createFakeEnvironment();
   const host = new FakeElement("section");
-  const calls = { toggles: [], alerts: 0, ganttRenders: [], ganttResizes: 0, ganttHosts: null, stored: [] };
+  const calls = { toggles: [], alerts: 0, linked: 0, ganttRenders: [], ganttResizes: 0, ganttHosts: null, stored: [] };
   const storage = {
     getItem: () => stored,
     setItem: (key, value) => calls.stored.push([key, value]),
@@ -63,6 +63,7 @@ function setup({ stored = null, clientWidth = 0 } = {}) {
   const table = createGlobalPlanningTable(host, {
     onToggle: (key) => calls.toggles.push(key),
     onToggleAlertsOnly: () => { calls.alerts += 1; },
+    onToggleLinkedOnly: () => { calls.linked += 1; },
   }, {
     doc,
     win,
@@ -195,8 +196,8 @@ test("barre d'état : compteurs, « Alertes seulement », relecture en échec ; 
   table.render(LINES, { totals: TOTALS });
   assert.equal(one(root, "gpl-bar__counts").textContent, "3 étages liés · 1 non lié · 1 retard Synthèse · 1 à mettre à jour · 2 retards Structure");
   const buttons = all(root, "gpl-bar__button");
-  assert.deepEqual(buttons.map((button) => button.textContent), ["Alertes seulement"]);
-  const [alerts] = buttons;
+  assert.deepEqual(buttons.map((button) => button.textContent), ["Liés seulement", "Alertes seulement"]);
+  const [, alerts] = buttons;
   assert.deepEqual([alerts.getAttribute("aria-pressed"), alerts.classes.has("is-active")], ["false", false]);
   assert.equal(alerts.dataset.serviceContextNavigation, "");
   assert.equal(one(root, "gpl-bar__notice").hidden, true);
@@ -209,6 +210,28 @@ test("barre d'état : compteurs, « Alertes seulement », relecture en échec ; 
   assert.deepEqual([notice.textContent, notice.hidden], ["La dernière relecture a échoué.", false]);
   table.render(LINES, { totals: TOTALS });
   assert.deepEqual([alerts.classes.has("is-active"), notice.hidden], [false, true]);
+});
+
+test("« Liés seulement » : à gauche d'« Alertes seulement », enfoncé selon le filtre, indépendant", () => {
+  const { table, calls, root } = setup();
+  table.render(LINES, { totals: TOTALS });
+  const [linked, alerts] = all(root, "gpl-bar__button");
+  assert.equal(linked.textContent, "Liés seulement");
+  assert.equal(linked.classes.has("gpl-bar__button--linked"), true);
+  assert.equal(linked.type, "button");
+  assert.equal(linked.dataset.serviceContextNavigation, "");
+  assert.match(linked.title, /liés à un coffrage/);
+  assert.deepEqual([linked.getAttribute("aria-pressed"), linked.classes.has("is-active")], ["false", false]);
+  dispatch(linked, "click");
+  assert.deepEqual([calls.linked, calls.alerts], [1, 0]);
+
+  table.render(LINES, { totals: TOTALS, linkedOnly: true });
+  assert.deepEqual([linked.getAttribute("aria-pressed"), linked.classes.has("is-active")], ["true", true]);
+  assert.equal(alerts.classes.has("is-active"), false);
+  table.render(LINES, { totals: TOTALS, linkedOnly: true, alertsOnly: true });
+  assert.deepEqual([linked.classes.has("is-active"), alerts.classes.has("is-active")], [true, true]);
+  table.render(LINES, { totals: TOTALS });
+  assert.deepEqual([linked.getAttribute("aria-pressed"), linked.classes.has("is-active")], ["false", false]);
 });
 
 test("message à la place des lignes : tableau vide, Gantt vide, compteurs effacés", () => {

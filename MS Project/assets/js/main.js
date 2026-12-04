@@ -9,8 +9,10 @@ import {
   syncPlanningDemarrageFromMsProjectStart,
   importMsProjectXmlFile,
   getMsProjectServiceDiagnostics,
+  fetchPlanningLinks,
 } from "./services/gristService.js";
 import { buildTimelineDataFromMsProjectRows } from "./services/msProjectService.js";
+import { indexPlanningLinks, isPlanningLinksSignalFor } from "./services/planningLinks.js";
 import { createOutlineStateStore } from "./outlineState.js";
 import { createTwoStageRunner, planFirstUnfoldStage } from "./unfoldStages.js";
 import { state, setState } from "./state.js";
@@ -21,7 +23,9 @@ import {
   bindTimelineToolbar,
   setMsProjectDateEditHandler,
   setMsProjectOutlineToggleHandler,
+  refreshMsProjectTimelineLayout,
 } from "./ui/timeline.js";
+import { bindMsProjectColumnWidths } from "./ui/columnWidths.js";
 
 let toolbarBound = false;
 let refreshInProgress = false;
@@ -31,6 +35,9 @@ let importFileInputEl = null;
 let importInProgress = false;
 let sortMode = "xml-order";
 let cachedMsProjectRows = null;
+// Éléments de Planning Projet reliés aux tâches du planning affiché (colonne « Planning »).
+let cachedPlanningLinks = new Map();
+let planningLinksReadSequence = 0;
 let lastRenderedProject = "";
 
 const MS_PROJECT_PERF_DEBUG =
@@ -84,7 +91,19 @@ function describeDisplayedTasks(rowCount, projectName) {
 function buildMsProjectTimelineData(rows, projectName, requestedSortMode) {
   return buildTimelineDataFromMsProjectRows(rows, projectName, requestedSortMode, {
     collapsedIds: outlineState.getCollapsedIds(projectName),
+    planningLinks: cachedPlanningLinks,
   });
+}
+
+// Éléments de Planning Projet reliés aux tâches d'un planning. Un échec de lecture laisse la
+// colonne « Planning » vide sans empêcher d'afficher le planning.
+async function readPlanningLinks(projectName) {
+  try {
+    return indexPlanningLinks(await fetchPlanningLinks(projectName));
+  } catch (error) {
+    console.warn("Liens avec Planning Projet illisibles : colonne « Planning » vide.", error);
+    return new Map();
+  }
 }
 
 function traceMsProjectPerformance(label, details = {}) {
@@ -382,6 +401,7 @@ async function refreshMsProject() {
 
     if (!requestedProject) {
       cachedMsProjectRows = [];
+      cachedPlanningLinks = new Map();
       clearTimeline();
       setMsProjectStatus("Selectionne un nom pour charger ses taches.");
       return;
@@ -390,13 +410,19 @@ async function refreshMsProject() {
     setMsProjectStatus("Chargement des donnees MS Project...");
 
     const fetchStartedAt = performance.now();
-    const rows = await fetchMsProjectRows(requestedProject);
+    // Les liens avec Planning Projet sont lus en même temps que les tâches.
+    planningLinksReadSequence += 1;
+    const [rows, planningLinks] = await Promise.all([
+      fetchMsProjectRows(requestedProject),
+      readPlanningLinks(requestedProject),
+    ]);
     fetchDurationMs += performance.now() - fetchStartedAt;
     if (requestedProject !== state.selectedProject || requestedSortMode !== sortMode) {
       refreshPending = true;
       return;
     }
     cachedMsProjectRows = rows;
+    cachedPlanningLinks = planningLinks;
 
     const buildStartedAt = performance.now();
     const timelineData = buildMsProjectTimelineData(
@@ -470,6 +496,30 @@ async function refreshMsProject() {
   }
 }
 
+// Planning Projet vient de poser ou de retirer des liens (même page) : seule la colonne
+// « Planning » est relue, sans relire les tâches ni bouger la période affichée.
+async function refreshPlanningLinks() {
+  const projectName = state.selectedProject;
+  if (!projectName) return;
+  if (refreshInProgress) {
+    // La relecture en cours a pu partir avant l'écriture : elle sera refaite.
+    refreshPending = true;
+    return;
+  }
+  planningLinksReadSequence += 1;
+  const sequence = planningLinksReadSequence;
+  const planningLinks = await readPlanningLinks(projectName);
+  if (sequence !== planningLinksReadSequence || projectName !== state.selectedProject) return;
+  cachedPlanningLinks = planningLinks;
+  renderMsProjectFromCache({ keepWindow: true });
+}
+
+function bindPlanningLinksSignal() {
+  window.addEventListener("storage", (event) => {
+    if (isPlanningLinksSignalFor(event, state.selectedProject)) refreshPlanningLinks();
+  });
+}
+
 async function handleProjectChange(currentState) {
   console.log("Projet selectionne :", currentState.selectedProject || "(aucun)");
   await refreshMsProject();
@@ -488,10 +538,18 @@ async function handleSortModeChange(nextSortMode) {
 
 async function bootstrap() {
   try {
+    // Largeurs de colonnes réglées par l'utilisateur, posées avant le premier affichage.
+    bindMsProjectColumnWidths({
+      header: document.querySelector(".ms-project-header-left"),
+      root: document.documentElement,
+      storage: getBrowserStorage(),
+      onLayoutChange: refreshMsProjectTimelineLayout,
+    });
     initGrist();
     setMsProjectDateEditHandler(handleDateCellEdit);
     setMsProjectOutlineToggleHandler(handleOutlineToggle);
     bindImportButton();
+    bindPlanningLinksSignal();
 
     setState({ selectedProject: "" });
 

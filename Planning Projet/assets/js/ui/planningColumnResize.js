@@ -3,6 +3,7 @@
 // un double-clic lui rend celle de la feuille de style. Les largeurs réglées sont posées en ligne
 // sur les variables --col-* de `root` et mémorisées dans le navigateur, jamais dans Grist.
 // Le volet gauche et la timeline suivent par les fonctions reçues (ui/timeline.js).
+// MS Project branche le même réglage sur son tableau, avec ses colonnes et sa clé de mémorisation.
 import {
   COLUMN_WIDTHS_STORAGE_KEY,
   PLANNING_COLUMNS,
@@ -15,18 +16,18 @@ const HANDLE_CLASS = "planning-col-resize";
 // Posée sur `root` le temps du glisser : curseur de largeur partout, pas de sélection de texte.
 const RESIZING_CLASS = "is-planning-col-resizing";
 
-function readStoredWidths(storage) {
+function readStoredWidths(storage, storageKey, columns) {
   try {
-    return readColumnWidths(storage?.getItem(COLUMN_WIDTHS_STORAGE_KEY));
+    return readColumnWidths(storage?.getItem(storageKey), columns);
   } catch (_error) {
     return {};
   }
 }
 
-function storeWidths(storage, widths) {
+function storeWidths(storage, storageKey, widths) {
   try {
-    if (Object.keys(widths).length) storage?.setItem(COLUMN_WIDTHS_STORAGE_KEY, JSON.stringify(widths));
-    else storage?.removeItem(COLUMN_WIDTHS_STORAGE_KEY);
+    if (Object.keys(widths).length) storage?.setItem(storageKey, JSON.stringify(widths));
+    else storage?.removeItem(storageKey);
   } catch (_error) {
     // Stockage indisponible : les largeurs restent celles de la session.
   }
@@ -38,11 +39,15 @@ function storeWidths(storage, widths) {
 // `fitWidths({ custom, defaults })` : largeurs à afficher pour les colonnes réglées, ajustées à la
 // fenêtre (par défaut, telles quelles). `onResize(delta)` (écart depuis le début du glisser) et
 // `onResizeEnd({ moved })` : le volet gauche suit, puis la timeline est redessinée si ça a bougé.
+// `columns` et `storageKey` : colonnes du tableau (titre `.c-<key>`, largeur `--col-<key>`) et clé
+// de mémorisation ; celles du planning Structure par défaut.
 export function bindPlanningColumnResize({
   header,
   root,
   doc = document,
   storage = null,
+  columns = PLANNING_COLUMNS,
+  storageKey = COLUMN_WIDTHS_STORAGE_KEY,
   readWidth,
   getMaxWidth = () => Infinity,
   fitWidths = ({ custom }) => custom,
@@ -52,7 +57,7 @@ export function bindPlanningColumnResize({
 }) {
   // Largeurs voulues par l'utilisateur, pour les seules colonnes qu'il a réglées ; les autres
   // suivent la feuille de style. La largeur affichée peut être plus petite (fenêtre étroite).
-  let widths = readStoredWidths(storage);
+  let widths = readStoredWidths(storage, storageKey, columns);
   // Fin du glisser en cours, s'il y en a un.
   let endActiveDrag = null;
 
@@ -61,7 +66,7 @@ export function bindPlanningColumnResize({
     if (!keys.length) return;
     // Les largeurs de la feuille de style se lisent sans les réglages.
     keys.forEach((key) => root.style.removeProperty(columnCssVar(key)));
-    const defaults = Object.fromEntries(PLANNING_COLUMNS.map(({ key }) => [key, readWidth(key)]));
+    const defaults = Object.fromEntries(columns.map(({ key }) => [key, readWidth(key)]));
     const fitted = fitWidths({ custom: { ...widths }, defaults });
     keys.forEach((key) => {
       root.style.setProperty(columnCssVar(key), `${fitted[key] ?? widths[key]}px`);
@@ -71,7 +76,7 @@ export function bindPlanningColumnResize({
   applyWidths();
 
   Array.from(header.children).forEach((cell) => {
-    const column = PLANNING_COLUMNS.find(({ key }) => cell.classList.contains(`c-${key}`));
+    const column = columns.find(({ key }) => cell.classList.contains(`c-${key}`));
     if (!column) return;
     const handle = doc.createElement("span");
     handle.className = HANDLE_CLASS;
@@ -114,7 +119,7 @@ export function bindPlanningColumnResize({
       root.classList.remove(RESIZING_CLASS);
       if (width !== startWidth) {
         widths = { ...widths, [key]: width };
-        storeWidths(storage, widths);
+        storeWidths(storage, storageKey, widths);
       } else if (moved) {
         // Revenue à sa largeur de départ : la colonne retrouve l'état qu'elle avait.
         if (startInline) root.style.setProperty(cssVar, startInline);
@@ -155,7 +160,7 @@ export function bindPlanningColumnResize({
     root.style.removeProperty(columnCssVar(key));
     const { [key]: _reset, ...kept } = widths;
     widths = kept;
-    storeWidths(storage, widths);
+    storeWidths(storage, storageKey, widths);
     onResize?.(readWidth(key) - before);
     onResizeEnd?.({ moved: true });
   });

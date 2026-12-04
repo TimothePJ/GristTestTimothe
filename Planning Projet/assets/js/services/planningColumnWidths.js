@@ -30,8 +30,9 @@ export function columnCssVar(key) {
 }
 
 // Largeurs mémorisées (texte JSON) : seules les colonnes réglées par l'utilisateur y figurent, les
-// autres gardent la largeur de la feuille de style. Ce qui ne se lit pas est ignoré.
-export function readColumnWidths(raw) {
+// autres gardent la largeur de la feuille de style. Ce qui ne se lit pas est ignoré. `columns` :
+// les colonnes du tableau, celles du planning Structure par défaut (MS Project passe les siennes).
+export function readColumnWidths(raw, columns = PLANNING_COLUMNS) {
   let stored = null;
   try {
     stored = raw ? JSON.parse(raw) : null;
@@ -40,7 +41,7 @@ export function readColumnWidths(raw) {
   }
   const widths = {};
   if (!stored || typeof stored !== "object" || Array.isArray(stored)) return widths;
-  PLANNING_COLUMNS.forEach(({ key }) => {
+  columns.forEach(({ key }) => {
     const value = Number(stored[key]);
     if (Number.isFinite(value) && value > 0) widths[key] = Math.max(MIN_COLUMN_WIDTH, Math.round(value));
   });

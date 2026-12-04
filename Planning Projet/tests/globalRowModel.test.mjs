@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 globalThis.window = { location: { search: "" } };
 
 const { buildGlobalPlanning, buildGlobalRowModel } = await import("../assets/js/services/globalPlanningModel.js");
-const { TODAY, ZONE_1, ZONE_2, PROJECT, planRows, projectRows } = await import("./helpers/globalRows.mjs");
+const { TODAY, ZONE_1, ZONE_2, PROJECT, planRows, projectRows, structureRows } = await import("./helpers/globalRows.mjs");
 
 const iso = (date) => (date instanceof Date
   ? `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`
@@ -297,4 +297,52 @@ test("vue Global : un sous-cycle imbriqué est un cran plus bas que son parent",
   assert.ok(group700 && task701);
   assert.equal(group700.level, group419.level + 1);
   assert.equal(task701.level, group700.level + 1);
+});
+
+/* ---------- « Liés seulement » ----------
+   Seulement ce qui relie la Synthèse à la Structure : les niveaux étage ⇄ coffrage et les étages
+   liés à un coffrage d'une autre zone, avec tout leur contenu ; les zones sans lien disparaissent.
+   Les replis restent ceux de l'affichage normal, les compteurs ceux du projet. */
+
+test("« Liés seulement » : les niveaux liés de chaque zone, repliés comme d'habitude", () => {
+  const { lines, totals } = model({ linkedOnly: true });
+  assert.deepEqual(keys(lines), ["zone:zone1batbc", "level:101", "zone:zone2batb", "level:113", "level:112"]);
+  assert.deepEqual(lines.map((line) => line.collapsed), [false, true, false, true, true]);
+  assert.deepEqual(totals, model().totals, "les compteurs restent ceux du projet");
+});
+
+test("« Liés seulement », niveau déplié : tout son contenu, étage et coffrage avec ses armatures", () => {
+  const { lines } = model({ linkedOnly: true, toggledKeys: new Set(["level:113", "doc:113"]) });
+  assert.deepEqual(keys(lines), [
+    "zone:zone1batbc", "level:101",
+    "zone:zone2batb", "level:113", "floor:zone2batb/rdc", "doc:113", "doc:123", "level:112",
+  ]);
+});
+
+test("« Liés seulement » : étage lié à un coffrage d'une autre zone gardé ; coffrage introuvable écarté", () => {
+  const other = projectRows().map((row) => (row.id === 500 ? { ...row, Lien_Structure: "3031" } : row));
+  assert.ok(keys(model({ linkedOnly: true }, other).lines).includes("floor:zone2batb/rp1"));
+  const missing = projectRows().map((row) => (row.id === 400 ? { ...row, Lien_Structure: "3099" } : row));
+  const kept = keys(model({ linkedOnly: true }, missing).lines);
+  assert.equal(kept.includes("floor:zone2batb/rdc"), false, "son coffrage n'existe plus : rien n'est relié");
+  assert.equal(kept.includes("doc:113"), false, "le coffrage sans étage non plus");
+});
+
+test("« Liés seulement » + « Alertes seulement » : les alertes des éléments liés seulement", () => {
+  // Note d'hypothèses (zone vide) en retard : une alerte hors de tout lien.
+  const rows = projectRows().map((row) => (row.id === 141 ? { ...row, Realise: 0, Date_limite: "2026-09-01", Duree_1: 2, Diff_coffrage: "2026-09-15" } : row));
+  assert.ok(keys(model({ alertsOnly: true }, rows).lines).includes("type:/ndc"), "visible en « Alertes seulement »");
+  const { lines } = model({ alertsOnly: true, linkedOnly: true }, rows);
+  assert.deepEqual(keys(lines), [
+    "zone:zone1batbc", "level:101", "floor:zone1batbc/ss1",
+    "zone:zone2batb", "level:113", "floor:zone2batb/rdc", "group:416", "group:419", "task:420", "doc:113", "doc:123",
+  ]);
+  assert.equal(lines.some((line) => line.collapsed), false, "déplié, comme en « Alertes seulement »");
+});
+
+test("« Liés seulement » sur un projet sans aucun lien : rien", () => {
+  const rows = structureRows().filter((row) => row.id === 2 || row.id === 111 || row.id === 121);
+  assert.deepEqual(keys(model({}, rows).lines), ["zone:zone2batb", "doc:111"], "un coffrage seul, sans étage");
+  assert.deepEqual(model({ linkedOnly: true }, rows).lines, []);
+  assert.deepEqual(buildGlobalRowModel({ zones: [] }, { linkedOnly: true }).lines, []);
 });

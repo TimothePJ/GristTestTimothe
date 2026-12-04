@@ -12,6 +12,10 @@ const MESSAGES = Object.freeze({
   emptyZone: "Aucune ligne de planning dans cette zone.",
   noAlert: "Aucune alerte sur ce projet.",
   noAlertZone: "Aucune alerte dans cette zone.",
+  noLinked: "Aucun étage de Synthèse lié à un coffrage sur ce projet.",
+  noLinkedZone: "Aucun étage de Synthèse lié à un coffrage dans cette zone.",
+  noLinkedAlert: "Aucune alerte sur les éléments liés de ce projet.",
+  noLinkedAlertZone: "Aucune alerte sur les éléments liés de cette zone.",
   readFailed: "Le planning global n'a pas pu être lu. Rouvrez la vue Global pour réessayer.",
   refreshFailed: "La dernière relecture a échoué : les dates affichées peuvent être anciennes.",
 });
@@ -42,6 +46,8 @@ export function createGlobalPlanningController({
   let projectKey = "";
   let loadToken = 0;
   let alertsOnly = false;
+  // « Liés seulement » : un filtre, qui garde les replis de l'affichage en cours.
+  let linkedOnly = false;
   // Lignes basculées par l'utilisateur : par défaut les zones sont dépliées et le reste replié.
   const toggledKeys = new Set();
   // Dans « Alertes seulement », tout est déplié par défaut : ses bascules sont à part.
@@ -50,6 +56,7 @@ export function createGlobalPlanningController({
   const table = createTable({
     onToggle: (key) => toggle(key),
     onToggleAlertsOnly: () => toggleAlertsOnly(),
+    onToggleLinkedOnly: () => toggleLinkedOnly(),
   });
 
   function getProject() {
@@ -68,30 +75,35 @@ export function createGlobalPlanningController({
     else if (!loaded) message = MESSAGES.loading;
     else if (readError) message = MESSAGES.readFailed;
     if (message) {
-      table.render([], { emptyMessage: message, alertsOnly });
+      table.render([], { emptyMessage: message, alertsOnly, linkedOnly });
       return;
     }
     try {
       const { lines, totals } = buildGlobalRowModel(planning, {
         zoneFilter,
         alertsOnly,
+        linkedOnly,
         toggledKeys: alertsOnly ? alertToggledKeys : toggledKeys,
       });
-      let emptyMessage = "";
-      if (!lines.length) {
-        if (alertsOnly) emptyMessage = zoneFilter ? MESSAGES.noAlertZone : MESSAGES.noAlert;
-        else emptyMessage = zoneFilter ? MESSAGES.emptyZone : MESSAGES.empty;
-      }
       table.render(lines, {
-        emptyMessage,
+        emptyMessage: lines.length ? "" : emptyMessageOf(),
         totals,
         alertsOnly,
+        linkedOnly,
         notice: refreshError ? MESSAGES.refreshFailed : "",
       });
     } catch (error) {
       console.error("Affichage du planning global impossible :", error);
-      table.render([], { emptyMessage: MESSAGES.readFailed, alertsOnly });
+      table.render([], { emptyMessage: MESSAGES.readFailed, alertsOnly, linkedOnly });
     }
+  }
+
+  // Message quand aucune ligne ne reste, selon les filtres en cours.
+  function emptyMessageOf() {
+    if (linkedOnly && alertsOnly) return zoneFilter ? MESSAGES.noLinkedAlertZone : MESSAGES.noLinkedAlert;
+    if (linkedOnly) return zoneFilter ? MESSAGES.noLinkedZone : MESSAGES.noLinked;
+    if (alertsOnly) return zoneFilter ? MESSAGES.noAlertZone : MESSAGES.noAlert;
+    return zoneFilter ? MESSAGES.emptyZone : MESSAGES.empty;
   }
 
   async function load() {
@@ -150,6 +162,11 @@ export function createGlobalPlanningController({
   function toggleAlertsOnly() {
     alertsOnly = !alertsOnly;
     alertToggledKeys.clear();
+    render();
+  }
+
+  function toggleLinkedOnly() {
+    linkedOnly = !linkedOnly;
     render();
   }
 

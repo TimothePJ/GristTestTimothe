@@ -1,4 +1,5 @@
 import { installInPlaceGroupOrdering } from "./groupOrder.js";
+import { buildPlanningLinkTooltipHtml } from "../services/planningLinks.js";
 
 let timelineInstance = null;
 let groupsDataSet = null;
@@ -904,6 +905,16 @@ function bindDebugTimelineEvents() {
   });
 }
 
+// Infobulle de la colonne « Planning » sous le pointeur : la liste des éléments de Planning
+// Projet reliés à la tâche ; "" hors d'une cellule reliée.
+function getPlanningLinkTooltipHtml(target) {
+  const cellEl = target?.closest?.(".cell-planning-link.has-planning-links");
+  const rowEl = cellEl?.closest?.(".group-row-grid");
+  const groupId = rowEl?.dataset?.msGroupId;
+  if (!groupId || !groupsDataSet) return "";
+  return buildPlanningLinkTooltipHtml(groupsDataSet.get(groupId)?.planningLink);
+}
+
 function bindHoverTooltip(containerEl) {
   if (!timelineInstance || hoverTooltipBound || !containerEl) return;
   hoverTooltipBound = true;
@@ -919,6 +930,16 @@ function bindHoverTooltip(containerEl) {
       const pointerEvent = pendingHoverTooltipEvent;
       pendingHoverTooltipEvent = null;
       if (!pointerEvent) return;
+
+      const planningLinkHtml = getPlanningLinkTooltipHtml(pointerEvent.target);
+      if (planningLinkHtml) {
+        if (hoverTooltipEl?.innerHTML !== planningLinkHtml || hoverTooltipEl?.style.display === "none") {
+          showHoverTooltip(planningLinkHtml, pointerEvent);
+        } else {
+          placeHoverTooltip(pointerEvent);
+        }
+        return;
+      }
 
       const hoverEl = getHoverElementFromPoint(pointerEvent, containerEl);
       if (!hoverEl || !containerEl.contains(hoverEl)) {
@@ -1660,6 +1681,7 @@ function buildGroupLabelElement(group) {
   row.draggable = true;
   row.setAttribute("draggable", "true");
   row.dataset.msRowId = String(group?.rowId ?? "");
+  row.dataset.msGroupId = String(group?.id ?? "");
   row.dataset.msUniqueNumber = String(group?.idLabel ?? "");
   row.dataset.msTask = String(group?.taskLabel ?? "");
   row.dataset.msXmlName = String(group?.xmlNameLabel ?? "");
@@ -1716,7 +1738,16 @@ function buildGroupLabelElement(group) {
   status.className = "cell-team";
   status.textContent = String(group?.teamLabel ?? "");
 
-  [id, task, start, end, progress, status].forEach((cellEl) => {
+  // Éléments de Planning Projet reliés à la tâche : le seul nommé, « … » s'il y en a
+  // plusieurs ; la liste s'affiche au survol (getPlanningLinkTooltipHtml).
+  const planningLink = document.createElement("div");
+  planningLink.className = "cell-planning-link";
+  planningLink.textContent = String(group?.planningLink?.text ?? "");
+  const linkCount = Number(group?.planningLink?.count) || 0;
+  planningLink.classList.toggle("has-planning-links", linkCount > 0);
+  planningLink.classList.toggle("has-several-planning-links", linkCount > 1);
+
+  [id, task, start, end, progress, status, planningLink].forEach((cellEl) => {
     cellEl.setAttribute("draggable", "true");
   });
 
@@ -1741,7 +1772,7 @@ function buildGroupLabelElement(group) {
     event.stopPropagation();
   });
 
-  row.append(id, task, start, end, progress, status);
+  row.append(id, task, start, end, progress, status, planningLink);
   return row;
 }
 
@@ -2182,6 +2213,14 @@ export function bindTimelineToolbar({ onSortChange = null } = {}) {
   updateNavCenterButtonLabel();
   updateDateRangeDisplay();
   setActiveSortButton("xml-order");
+}
+
+// Des colonnes du tableau ont changé de largeur : le volet gauche a suivi (sa largeur est la
+// somme des --col-*), vis-timeline remesure la place du planning et l'axe du haut se recale.
+export function refreshMsProjectTimelineLayout() {
+  if (!timelineInstance) return;
+  timelineInstance.redraw();
+  requestChromeSync();
 }
 
 export function clearMsProjectTimeline() {
