@@ -9,6 +9,16 @@ import {
 } from "../services/planningColumnWidths.js";
 import { ZOOM_MODES, nextZoomMode, zoomModeLabel } from "../services/zoomCycle.js";
 import { bindPlanningColumnResize } from "./planningColumnResize.js";
+import {
+  PLANNING_ROW_SPACER_IDS,
+  buildRowWindow,
+  canWindowRows,
+  indexItemsByGroup,
+  planRowBand,
+  visibleRowRange,
+} from "./planningRowWindow.js";
+import { createSerialSync, syncRowsAndBars } from "./planningDataSetSync.js";
+import { installInPlaceGroupOrdering } from "./planningGroupOrder.js";
 
 let timelineInstance = null;
 let groupsDataSet = null;
@@ -114,6 +124,33 @@ let planningColumnResize = null;
 let planningColumnResizeStart = null;
 let visualAggregateModeEnabled = false;
 let lastPlanningTimelineData = { groups: [], items: [], editingEnabled: false };
+
+// Fenêtre de lignes (planningRowWindow.js) : le planning entier est gardé ici, dans l'ordre où
+// vis-timeline range les lignes ; vis-timeline n'en reçoit que la bande proche de l'écran, plus
+// des lignes vides qui gardent la place des autres. Tout ce qui a besoin d'une ligne hors de
+// l'écran la cherche ici, jamais dans les jeux de données de vis-timeline ni dans la page.
+let allGroups = [];
+let allGroupIndexById = new Map();
+let allItemsByGroup = new Map();
+let groupFingerprintById = new Map();
+let itemFingerprintById = new Map();
+// Faux quand l'ordre des lignes ne se prête pas aux lignes vides : planning donné en entier.
+let rowWindowEnabled = false;
+let rowBand = null;
+let rowHeight = 40;
+let rowWindowBound = false;
+// Décalage de bande demandé pour le prochain rappel d'image (défilement suivi).
+let pendingRowShift = 0;
+// Ligne en cours de glisser : gardée dans la page même quand la bande s'en éloigne, sans quoi
+// la fin du glisser ne remonterait plus jusqu'à la page.
+let keptDraggedGroupId = "";
+let appliedKeepIndex = null;
+// Lignes glissées (la ligne et ses armatures liées) : estompées, même arrivées en cours de route.
+let activePlanningDraggedRowIds = new Set();
+// Barres sélectionnées par l'utilisateur. vis-timeline oublie, sans le signaler, la sélection
+// d'une barre qu'on lui retire : quand sa ligne revient dans la bande, la sélection lui est
+// rendue, comme si la barre n'était jamais partie.
+let selectedItemIds = [];
 
 const PLANNING_PARENT_TOOLTIP_MESSAGE_TYPE = "planning-projet-hover-tooltip";
 const REFERENCE_DETAILS_EMPTY_DATE_ISO = "1900-01-01";
@@ -1382,6 +1419,15 @@ function syncNativeItemTitles(containerEl, itemElementsById = null) {
   });
 }
 
+// Couleurs de retard, identifiants et titres posés sur les barres que vis-timeline a dessinées.
+function syncRenderedTimelineItems(containerEl) {
+  const itemElementsById = getVisItemElementsById(containerEl);
+  decorateRenderedTimelineItems(containerEl, itemElementsById);
+  syncNativeItemTitles(containerEl, itemElementsById);
+  bindItemHoverInteractions(containerEl);
+  invalidatePlanningDropCandidateRectsCache();
+}
+
 function bindItemHoverInteractions(_containerEl) {
   // Le tooltip est géré par délégation sur le container via pointermove + mouseleave
   // (cf. bindHoverTooltip). Ajouter des listeners sur chaque .vis-item accumulait
@@ -1438,13 +1484,7 @@ function bindHoverTooltip(containerEl) {
     hideHoverTooltip();
   });
 
-  const syncInteractiveElements = () => {
-    const itemElementsById = getVisItemElementsById(containerEl);
-    decorateRenderedTimelineItems(containerEl, itemElementsById);
-    syncNativeItemTitles(containerEl, itemElementsById);
-    bindItemHoverInteractions(containerEl);
-    invalidatePlanningDropCandidateRectsCache();
-  };
+  const syncInteractiveElements = () => syncRenderedTimelineItems(containerEl);
 
   syncInteractiveElements();
 
@@ -1556,6 +1596,7 @@ function startDurationCellEditing(cellEl) {
     if (activeDurationEditor?.cellEl === cellEl) {
       activeDurationEditor = null;
     }
+    releaseKeptRow();
   };
 
   const cancel = () => {
@@ -2897,27 +2938,27 @@ function collectLinkedArmatureRowIdsForCoffrage(sourceRowEl) {
   const sourceZone = normalizePlanningZoneForMatch(sourceRowEl.dataset.planningZone || "");
   const linkedRowIds = [];
 
-  if (groupsDataSet && typeof groupsDataSet.forEach === "function") {
-    groupsDataSet.forEach((group) => {
-      if (!group || group.isZoneHeader) return;
+  // Tout le planning, pas seulement les lignes que vis-timeline a reçues : une armature liée
+  // peut être loin de l'écran.
+  allGroups.forEach((group) => {
+    if (!group || group.isZoneHeader || group.isRowSpacer) return;
 
-      const candidateRowId = Number(group.rowId || "");
-      if (!Number.isInteger(candidateRowId) || candidateRowId <= 0 || candidateRowId === sourceRowId) {
-        return;
-      }
+    const candidateRowId = Number(group.rowId || "");
+    if (!Number.isInteger(candidateRowId) || candidateRowId <= 0 || candidateRowId === sourceRowId) {
+      return;
+    }
 
-      const candidateTypeDoc = String(group.typeDocLabel || "");
-      if (!isPlanningTypeDocMatch(candidateTypeDoc, "ARMATURES")) return;
+    const candidateTypeDoc = String(group.typeDocLabel || "");
+    if (!isPlanningTypeDocMatch(candidateTypeDoc, "ARMATURES")) return;
 
-      const candidateGroup = String(group.groupeLabel || "").trim();
-      if (!candidateGroup || candidateGroup !== sourceGroup) return;
+    const candidateGroup = String(group.groupeLabel || "").trim();
+    if (!candidateGroup || candidateGroup !== sourceGroup) return;
 
-      const candidateZone = normalizePlanningZoneForMatch(group.zoneLabel || "");
-      if (candidateZone !== sourceZone) return;
+    const candidateZone = normalizePlanningZoneForMatch(group.zoneLabel || "");
+    if (candidateZone !== sourceZone) return;
 
-      linkedRowIds.push(candidateRowId);
-    });
-  }
+    linkedRowIds.push(candidateRowId);
+  });
 
   return [...new Set(linkedRowIds)];
 }
@@ -2944,6 +2985,13 @@ function collectLinkedArmatureRowElements(rowIds = []) {
     const rowEl = getPlanningRowElementByRowId(rowId);
     if (rowEl instanceof HTMLElement) {
       linkedRows.push(rowEl);
+      return;
+    }
+    // Ligne loin de l'écran, donc absente de la page : la même ligne, construite pour l'image
+    // du glisser.
+    const group = allGroups.find((candidate) => Number(candidate?.rowId) === Number(rowId));
+    if (group) {
+      linkedRows.push(buildGroupLabelElement(group));
     }
   });
 
@@ -3095,12 +3143,15 @@ function updatePlanningDragAutoScrollFromPointer(clientX, clientY) {
   startPlanningDragAutoScrollIfNeeded();
 }
 
-function cloneSinglePlanningRowPreview(rowEl, payload, { isLinked = false } = {}) {
+function cloneSinglePlanningRowPreview(rowEl, payload, { isLinked = false, widthFromEl = null } = {}) {
   if (!(rowEl instanceof HTMLElement)) return null;
   const preview = rowEl.cloneNode(true);
   if (!(preview instanceof HTMLElement)) return null;
 
-  const rowRect = rowEl.getBoundingClientRect();
+  // Une ligne construite hors de la page (armature loin de l'écran) n'a pas de largeur : elle
+  // prend celle de la ligne glissée, toutes les lignes ayant la largeur du tableau.
+  const measuredEl = rowEl.isConnected || !(widthFromEl instanceof HTMLElement) ? rowEl : widthFromEl;
+  const rowRect = measuredEl.getBoundingClientRect();
   preview.className = "group-row-grid planning-native-drag-row";
   if (isLinked) {
     preview.classList.add("planning-native-drag-row-linked");
@@ -3156,6 +3207,7 @@ function clonePlanningRowForDragPreview(rowEl, payload, linkedArmatureRows = [])
   linkedRows.forEach((linkedRowEl) => {
     const linkedPreview = cloneSinglePlanningRowPreview(linkedRowEl, payload, {
       isLinked: true,
+      widthFromEl: rowEl,
     });
     if (!(linkedPreview instanceof HTMLElement)) return;
     stackEl.appendChild(linkedPreview);
@@ -3180,6 +3232,11 @@ function clearPlanningRowDraggingState(containerEl = null) {
   }
   activePlanningDraggedLinkedRowEls = [];
   activePlanningDraggedRowEl = null;
+  activePlanningDraggedRowIds = new Set();
+  if (keptDraggedGroupId) {
+    keptDraggedGroupId = "";
+    releaseKeptRow();
+  }
   clearPlanningNativeDragImage();
   invalidatePlanningDropCandidateRectsCache();
 
@@ -3248,6 +3305,8 @@ function handlePlanningNativeDragStart(event, forcedRowEl = null) {
   });
   activePlanningDraggedLinkedRowEls = linkedArmatureRows;
   activePlanningDraggedRowEl = rowEl;
+  activePlanningDraggedRowIds = new Set([payload.rowId, ...payload.linkedArmatureRowIds]);
+  keptDraggedGroupId = String(rowEl.dataset.planningGroupId || "");
   setPlanningRowDraggingClass(true);
   invalidatePlanningDropCandidateRectsCache();
 }
@@ -5011,6 +5070,10 @@ function buildGroupLabelElement(group) {
     row.classList.add("planning-draggable-row");
     row.draggable = true;
     row.setAttribute("draggable", "true");
+    // Armature liée qui entre dans la page pendant que son coffrage est glissé.
+    if (activePlanningDraggedRowIds.has(Number(group?.rowId))) {
+      row.classList.add("is-dragging-row");
+    }
   } else {
     row.draggable = false;
     row.setAttribute("draggable", "false");
@@ -6073,49 +6136,320 @@ function buildTimelineRenderSignature(groupFingerprints = [], itemFingerprints =
   return `${groupFingerprints.join("")}::${itemFingerprints.join("")}`;
 }
 
-// Synchronisation différentielle : met à jour uniquement les enregistrements
-// dont l'empreinte a changé (update = ajout ou mise à jour selon vis-data) et
-// supprime ceux qui ont disparu, au lieu d'un remove/add systématique.
-function syncTimelineDataSet(dataSet, records = [], fingerprints = [], fingerprintCache) {
-  if (!dataSet) return;
-  const nextRecords = Array.isArray(records) ? records : [];
-  const nextIds = new Set();
-  const updatedRecords = [];
+// Ordre des lignes dans vis-timeline (option `groupOrder`). La fenêtre de lignes range le
+// planning entier avec la même fonction, pour que ses lignes vides tombent à leur place.
+function comparePlanningGroups(a, b) {
+  if (Number.isFinite(a.sortIndex) && Number.isFinite(b.sortIndex)) {
+    return a.sortIndex - b.sortIndex;
+  }
 
-  nextRecords.forEach((record, index) => {
-    const id = record?.id;
-    nextIds.add(id);
-    const fingerprint = fingerprints[index];
-    if (fingerprintCache.get(id) !== fingerprint) {
-      // dataSet.update() fait un merge superficiel : on complète le nouvel
-      // enregistrement avec les clés disparues (mises à `undefined`) pour
-      // garantir un remplacement complet, sans repasser par remove()+add().
-      const current = dataSet.get(id);
-      if (current) {
-        const merged = { ...record };
-        Object.keys(current).forEach((key) => {
-          if (!(key in merged)) merged[key] = undefined;
-        });
-        updatedRecords.push(merged);
-      } else {
-        updatedRecords.push(record);
-      }
-      fingerprintCache.set(id, fingerprint);
+  if (Number.isFinite(a.sortLignePlanning) && Number.isFinite(b.sortLignePlanning)) {
+    if (a.sortLignePlanning !== b.sortLignePlanning) {
+      return a.sortLignePlanning - b.sortLignePlanning;
     }
-  });
-
-  const removedIds = [];
-  fingerprintCache.forEach((_, id) => {
-    if (!nextIds.has(id)) removedIds.push(id);
-  });
-  if (removedIds.length) {
-    dataSet.remove(removedIds);
-    removedIds.forEach((id) => fingerprintCache.delete(id));
   }
 
-  if (updatedRecords.length) {
-    dataSet.update(updatedRecords);
+  if (Number.isFinite(a.sortID2) && Number.isFinite(b.sortID2)) {
+    if (a.sortID2 !== b.sortID2) {
+      return a.sortID2 - b.sortID2;
+    }
   }
+
+  return String(a.id || "").localeCompare(String(b.id || ""), "fr");
+}
+
+// ---------- Fenêtre de lignes (planningRowWindow.js) ----------
+
+function readPlanningRowHeight() {
+  const value = Number.parseFloat(
+    getComputedStyle(document.documentElement).getPropertyValue("--planning-row-height")
+  );
+  return value > 0 ? value : 40;
+}
+
+// Le planning à afficher, gardé en entier. Les empreintes déjà calculées par l'affichage
+// (celle d'une ligne tient compte du mode édition) servent à ne renvoyer que ce qui a changé.
+function setRowWindowPlanning(groups, items, groupFingerprints, itemFingerprints) {
+  const ordered = groups
+    .map((group, index) => ({ group, fingerprint: groupFingerprints[index] }))
+    .sort((a, b) => comparePlanningGroups(a.group, b.group));
+  allGroups = ordered.map((entry) => entry.group);
+  allGroupIndexById = new Map(allGroups.map((group, index) => [group.id, index]));
+  groupFingerprintById = new Map(ordered.map((entry) => [entry.group.id, entry.fingerprint]));
+  itemFingerprintById = new Map(items.map((item, index) => [item.id, itemFingerprints[index]]));
+  allItemsByGroup = indexItemsByGroup(items);
+  rowWindowEnabled = canWindowRows(allGroups);
+  rowHeight = readPlanningRowHeight();
+}
+
+function forgetRowWindowPlanning() {
+  allGroups = [];
+  allGroupIndexById = new Map();
+  allItemsByGroup = new Map();
+  groupFingerprintById = new Map();
+  itemFingerprintById = new Map();
+  rowBand = null;
+  appliedKeepIndex = null;
+  selectedItemIds = [];
+}
+
+// Rend sa sélection à une barre sélectionnée revenue dans la bande. Une barre disparue du
+// planning (relecture, autre projet, vue agrégée) est oubliée pour de bon, comme avant.
+function restoreItemSelection() {
+  if (!selectedItemIds.length || !timelineInstance) return;
+  selectedItemIds = selectedItemIds.filter((id) => itemFingerprintById.has(id));
+  const wanted = selectedItemIds.filter((id) => itemsDataSet.get(id));
+  const current = timelineInstance.getSelection();
+  const same = wanted.length === current.length && wanted.every((id, index) => id === current[index]);
+  if (wanted.length && !same) timelineInstance.setSelection(wanted);
+}
+
+const groupFingerprintOf = (record) =>
+  groupFingerprintById.get(record.id) ?? JSON.stringify(record);
+const itemFingerprintOf = (record) =>
+  itemFingerprintById.get(record.id) ?? JSON.stringify(record);
+
+// Lignes du planning qui touchent la zone visible : celle du tableau (#timelineWrapper, qui
+// défile), bornée par la fenêtre du navigateur. Le tableau commence en haut des lignes de
+// vis-timeline ; avant le premier dessin, en haut du conteneur.
+function readVisibleRowArea(container) {
+  const wrapper = getPlanningScrollWrapper();
+  const rowsEl = container.querySelector(".vis-labelset") || container;
+  const area = wrapper ? wrapper.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+  const top = Math.max(area.top, 0);
+  const bottom = Math.min(area.bottom, window.innerHeight);
+  return {
+    rowsTop: rowsEl.getBoundingClientRect().top - top,
+    viewportHeight: Math.max(0, bottom - top),
+  };
+}
+
+function readVisibleRows(container) {
+  const area = readVisibleRowArea(container);
+  return { area, visible: visibleRowRange({ ...area, rowHeight, rowCount: allGroups.length }) };
+}
+
+// Bande de lignes voulue pour ce que l'écran montre : la bande en place (le même objet) tant
+// qu'elle convient. Tableau masqué (vue Synthèse ou Global affichée) : la bande ne bouge pas.
+function planCurrentRowBand(container) {
+  const rowCount = allGroups.length;
+  const { area, visible } = readVisibleRows(container);
+  if (area.viewportHeight <= 0 && rowBand && rowBand.last < rowCount) {
+    return rowBand;
+  }
+  return planRowBand({
+    visible,
+    rowCount,
+    current: rowBand,
+    windowFrom: rowWindowEnabled ? undefined : Infinity,
+  });
+}
+
+// Ligne gardée dans la page, par sa place dans le planning : la ligne en cours de glisser, ou
+// celle dont une durée est en cours de saisie (la saisie reste ouverte quand on fait défiler
+// sa ligne hors de l'écran, comme avant).
+function keptRowIndex() {
+  const groupId = keptDraggedGroupId || editedDurationGroupId();
+  if (!groupId || !rowWindowEnabled) return null;
+  const index = allGroupIndexById.get(groupId);
+  return Number.isInteger(index) ? index : null;
+}
+
+function editedDurationGroupId() {
+  const rowEl = activeDurationEditor?.cellEl?.closest?.(".group-row-grid");
+  return rowEl ? String(rowEl.dataset.planningGroupId || "") : "";
+}
+
+// Hauteur des lignes vides : celle des lignes qu'elles remplacent, en variable sur leurs seuls
+// éléments (ligne du tableau, bande des barres, fond ; voir styles.css). Posée sur le conteneur
+// du planning, elle faisait recalculer le style de toute la frise à chaque décalage de bande
+// (11 à 18 ms), contre 0,2 ms ici. Renvoie vrai si une hauteur a changé.
+function applyRowSpacerHeights(container, heights) {
+  let changed = false;
+  Object.keys(PLANNING_ROW_SPACER_IDS).forEach((side) => {
+    const height = `${heights[side] || 0}px`;
+    container
+      .querySelectorAll(`.vis-label.planning-row-spacer-${side}, .vis-group.planning-row-spacer-${side}`)
+      .forEach((element) => {
+        if (element.style.getPropertyValue("--planning-row-spacer-height") === height) return;
+        element.style.setProperty("--planning-row-spacer-height", height);
+        changed = true;
+      });
+  });
+  return changed;
+}
+
+// Une passe : la bande voulue pour ce que l'écran montre, donnée à vis-timeline. Lit le
+// planning du moment (`allGroups`) : rejouée après un nouvel affichage, elle le prend en compte.
+function applyRowWindow() {
+  const container = getTimelineContainer();
+  rowBand = planCurrentRowBand(container);
+  appliedKeepIndex = keptRowIndex();
+  const view = buildRowWindow({
+    groups: allGroups,
+    itemsByGroup: allItemsByGroup,
+    band: rowBand,
+    keepIndex: appliedKeepIndex,
+    rowHeight,
+  });
+
+  const dataChanged = syncRowsAndBars({
+    groupsDataSet,
+    itemsDataSet,
+    groups: view.groups,
+    items: view.items,
+    groupFingerprints: groupRecordFingerprints,
+    itemFingerprints: itemRecordFingerprints,
+    groupFingerprintOf,
+    itemFingerprintOf,
+  });
+  // Après les données : les éléments d'une ligne vide qui vient d'arriver existent.
+  const heightsChanged = applyRowSpacerHeights(container, view.spacerHeights);
+  restoreItemSelection();
+  return dataChanged || heightsChanged;
+}
+
+// Une synchronisation demandée pendant qu'une autre s'applique attend son tour.
+const runRowWindowSync = createSerialSync(applyRowWindow);
+
+// Redessine vis-timeline tout de suite. De lui-même il attend l'image suivante après un
+// changement de lignes : pendant cette image les lignes arrivées seraient encore en bas du
+// tableau et les lignes vides à leur ancienne hauteur. Une version de vis-timeline bâtie
+// autrement garde simplement ce délai.
+function redrawTimelineNow() {
+  if (typeof timelineInstance?._origRedraw === "function") {
+    timelineInstance._origRedraw();
+  }
+}
+
+// vis-timeline redessine tout son jeu de barres à chaque retrait, ajout ou mise à jour de
+// barres, donc deux fois au milieu d'un décalage de bande, alors que les lignes ne sont pas
+// encore toutes en place (55 à 60 ms par décalage à 800 lignes). Le temps d'un décalage, ces
+// redessins sont retenus : redrawTimelineNow en fait un seul, une fois tout reçu. Si
+// vis-timeline n'a pas la forme attendue, rien n'est retenu.
+function withItemSetRedrawsHeld(run) {
+  const itemSet = timelineInstance?.itemSet;
+  const canHold =
+    itemSet &&
+    typeof itemSet.redraw === "function" &&
+    !Object.prototype.hasOwnProperty.call(itemSet, "redraw");
+  if (!canHold) return run();
+
+  itemSet.redraw = () => false;
+  try {
+    return run();
+  } finally {
+    delete itemSet.redraw;
+  }
+}
+
+// Élément de ligne que le rangement ne déplace jamais (planningGroupOrder.js) : celui qui
+// contient le champ en cours de saisie (déplacé, il perdrait la main et la saisie
+// s'enregistrerait), ou la ligne en cours de glisser.
+function isPinnedRowElement(element) {
+  const active = document.activeElement;
+  if (active && active !== document.body && element.contains(active)) return true;
+  return Boolean(activePlanningDraggedRowEl && element.contains(activePlanningDraggedRowEl));
+}
+
+// Range tout de suite les lignes de la page dans l'ordre du planning. vis-timeline ajoute une
+// ligne arrivée en fin de liste et ne la range qu'à son redessin : d'ici là, en remontant, les
+// lignes visibles seraient décalées d'autant de lignes. Avec planningGroupOrder.js, seules les
+// lignes arrivées bougent.
+function orderRowsNow() {
+  timelineInstance?.itemSet?._orderGroups?.();
+}
+
+// Donne à vis-timeline les lignes proches de l'écran et leurs barres ; seul ce qui a changé
+// depuis la dernière fois lui est renvoyé. Renvoie vrai si quelque chose a changé.
+// `shifting` (défilement) : les redessins intermédiaires de vis-timeline sont retenus. Les
+// lignes arrivées sont rangées à leur place dans la page tout de suite (leur hauteur est fixée
+// par la feuille de style) : quand elles arrivent hors de l'écran, vis-timeline les redessine à
+// l'image suivante, ce qui répartit le travail d'un décalage sur deux images. `jumped` : les
+// lignes arrivées se montrent aussitôt (saut) ; elles sont redessinées et leurs barres décorées
+// dans la même image, comme si elles avaient toujours été là.
+function syncRowWindow({ shifting = false, jumped = false } = {}) {
+  if (!groupsDataSet || !itemsDataSet) return false;
+
+  let changed = false;
+  try {
+    changed = shifting ? withItemSetRedrawsHeld(runRowWindowSync) : runRowWindowSync();
+  } catch (error) {
+    // vis-timeline n'a pas tout reçu : la bande est à refaire au prochain défilement, même
+    // si les lignes visibles n'ont pas bougé.
+    rowBand = null;
+    throw error;
+  }
+  if (changed && shifting && jumped) {
+    redrawTimelineNow();
+    syncRenderedTimelineItems(getTimelineContainer());
+  } else if (changed && shifting) {
+    orderRowsNow();
+  }
+  return changed;
+}
+
+// Le tableau a défilé ou changé de taille : si les lignes visibles approchent du bord de la
+// bande, vis-timeline reçoit les lignes suivantes. Rien d'autre ne bouge : le tableau garde sa
+// hauteur, la période affichée aussi.
+function followViewportRows() {
+  if (!timelineInstance || !allGroups.length) return;
+
+  const container = getTimelineContainer();
+  const previousBand = rowBand;
+  if (planCurrentRowBand(container) === rowBand && keptRowIndex() === appliedKeepIndex) return;
+
+  // Lignes visibles absentes de la bande en place (saut de la barre de défilement, retour de la
+  // vue Synthèse…) : les lignes arrivées se montrent aussitôt, le décalage se fait tout de suite.
+  // Sinon (défilement suivi) les lignes arrivent hors de l'écran : le décalage se fait au début
+  // de l'image, dans un rappel d'image ; le redessin de vis-timeline qu'il demande tombe alors à
+  // l'image suivante, au lieu de s'ajouter à celle-ci.
+  const { visible } = readVisibleRows(container);
+  const jumped =
+    !previousBand || !visible || visible.first < previousBand.first || visible.last > previousBand.last;
+  if (jumped) {
+    if (pendingRowShift) cancelAnimationFrame(pendingRowShift);
+    pendingRowShift = 0;
+    shiftRowWindow({ jumped: true });
+    return;
+  }
+  if (pendingRowShift) return;
+  pendingRowShift = requestAnimationFrame(() => {
+    pendingRowShift = 0;
+    shiftRowWindow({ jumped: false });
+  });
+}
+
+// Décale la bande sur ce que l'écran montre à cet instant.
+function shiftRowWindow({ jumped }) {
+  if (!timelineInstance || !allGroups.length) return;
+  syncRowWindow({ shifting: true, jumped });
+}
+
+// Fin du glisser ou de la saisie : la ligne n'a plus à rester dans la page. La bande se recale
+// à l'image suivante, une fois le lâcher ou la saisie traités.
+function releaseKeptRow() {
+  requestAnimationFrame(followViewportRows);
+}
+
+function bindRowWindow() {
+  if (rowWindowBound) return;
+  rowWindowBound = true;
+  const wrapper = getPlanningScrollWrapper();
+  wrapper?.addEventListener("scroll", followViewportRows, { passive: true });
+  window.addEventListener("scroll", followViewportRows, { passive: true });
+  window.addEventListener("resize", followViewportRows);
+  // Retour de la vue Synthèse ou Global : le tableau retrouve sa hauteur sans défiler.
+  if (wrapper && typeof ResizeObserver === "function") {
+    new ResizeObserver(() => followViewportRows()).observe(wrapper);
+  }
+}
+
+// Ligne vide de la fenêtre de lignes : pas de cellules, sa hauteur vient de la feuille de style.
+function buildPlanningRowSpacerElement() {
+  const spacer = document.createElement("div");
+  spacer.className = "planning-row-spacer-fill";
+  return spacer;
 }
 
 function isUsableTimelineWindow(range) {
@@ -6226,28 +6560,14 @@ export function renderPlanningTimeline(timelineData = {}) {
         overflowMethod: "cap",
       },
       showTooltips: false,
-      groupTemplate: (group) => buildGroupLabelElement(group),
+      groupTemplate: (group) =>
+        group?.isRowSpacer ? buildPlanningRowSpacerElement() : buildGroupLabelElement(group),
 
-      groupOrder: (a, b) => {
-        if (Number.isFinite(a.sortIndex) && Number.isFinite(b.sortIndex)) {
-          return a.sortIndex - b.sortIndex;
-        }
-
-        if (Number.isFinite(a.sortLignePlanning) && Number.isFinite(b.sortLignePlanning)) {
-          if (a.sortLignePlanning !== b.sortLignePlanning) {
-            return a.sortLignePlanning - b.sortLignePlanning;
-          }
-        }
-
-        if (Number.isFinite(a.sortID2) && Number.isFinite(b.sortID2)) {
-          if (a.sortID2 !== b.sortID2) {
-            return a.sortID2 - b.sortID2;
-          }
-        }
-
-        return String(a.id || "").localeCompare(String(b.id || ""), "fr");
-      },
+      groupOrder: comparePlanningGroups,
     });
+    // Quand des lignes arrivent ou partent (décalage de la fenêtre de lignes), seules celles-là
+    // sont déplacées dans la page, au lieu de toutes (voir planningGroupOrder.js).
+    installInPlaceGroupOrdering(timelineInstance, { isPinned: isPinnedRowElement });
 
     // vis-timeline fait un « fit » sur toutes les données au premier dessin
     // réussi. Le planning fixe toujours lui-même sa fenêtre ; ce fit l'écrasait
@@ -6270,6 +6590,7 @@ export function renderPlanningTimeline(timelineData = {}) {
     bindStickyTimelineAxis();
 
     timelineInstance.on("select", (properties = {}) => {
+      selectedItemIds = Array.isArray(properties.items) ? [...properties.items] : [];
       const selectedItemId = Array.isArray(properties.items) ? properties.items[0] : "";
       if (!selectedItemId) {
         emitPlanningSelectionChange(null, { reason: "timeline-select-clear" });
@@ -6301,10 +6622,13 @@ export function renderPlanningTimeline(timelineData = {}) {
     timelineInstance.setWindow(_s0, _e0, { animation: false });
   }
 
-  // Mise à jour différentielle : évite de détruire et reconstruire tout le DOM.
+  // Mise à jour différentielle, limitée aux lignes proches de l'écran (fenêtre de lignes) :
+  // évite de détruire et reconstruire tout le DOM, et de faire recalculer à vis-timeline des
+  // lignes que personne ne voit.
   timelineBulkUpdateInProgress = true;
-  syncTimelineDataSet(groupsDataSet, groups || [], groupFingerprints, groupRecordFingerprints);
-  syncTimelineDataSet(itemsDataSet, items || [], itemFingerprints, itemRecordFingerprints);
+  setRowWindowPlanning(groups || [], items || [], groupFingerprints, itemFingerprints);
+  bindRowWindow();
+  syncRowWindow();
   lastRenderedTimelineSignature = renderSignature;
   timelineHasRenderedData = true;
   const settleToken = beginPlanningViewportSettle();
@@ -6412,6 +6736,7 @@ export function clearPlanningTimeline() {
   itemsDataSet.clear();
   groupRecordFingerprints.clear();
   itemRecordFingerprints.clear();
+  forgetRowWindowPlanning();
   lastRenderedTimelineSignature = "";
   timelineHasRenderedData = false;
   lastPlanningViewportEmissionSignature = "";

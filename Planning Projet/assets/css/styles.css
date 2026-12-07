@@ -665,6 +665,10 @@ body.planning-sync-header-only .planning-pane-resizer {
   flex: 1 1 auto;
   overflow-y: auto;
   overflow-x: hidden;
+  /* Fenêtre de lignes : les lignes entrent et sortent de la page pendant le défilement ; le
+     navigateur ne doit pas recaler le défilement sur l'une d'elles, le tableau garde déjà
+     exactement sa hauteur. */
+  overflow-anchor: none;
 }
 
 #planningTimeline {
@@ -859,6 +863,16 @@ body.planning-sync-embedded #planningTimeline .vis-time-axis .vis-grid.vis-major
 #planningTimeline .vis-item.vis-background.zone-header-fill {
   background: #e8f2ff !important;
   border: 0 !important;
+}
+
+/* Fenêtre de lignes (ui/planningRowWindow.js) : lignes vides qui gardent la place des lignes
+   loin de l'écran. Leur hauteur est posée par ui/timeline.js sur leurs seuls éléments : posée
+   sur un conteneur, elle ferait recalculer le style de toute la frise à chaque changement. */
+#planningTimeline .vis-labelset .vis-label.planning-row-spacer,
+#planningTimeline .vis-foreground .vis-group.planning-row-spacer,
+#planningTimeline .vis-background .vis-group.planning-row-spacer {
+  height: var(--planning-row-spacer-height, 0px) !important;
+  min-height: 0 !important;
 }
 
 /* Sécurité anti débordement horizontal des labels */

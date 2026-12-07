@@ -26,6 +26,28 @@ test("la bande suit le défilement de la page et la taille de la fenêtre", () =
   assert.match(timeline, /addEventListener\("resize", followViewportRows/);
 });
 
+test("les synchronisations passent une à une, et une erreur fait refaire la bande", () => {
+  const timeline = read("assets", "js", "ui", "timeline.js");
+
+  assert.match(timeline, /createSerialSync\(/);
+  // Après une erreur, le prochain défilement doit resynchroniser même si la bande n'a pas bougé.
+  assert.match(timeline, /catch \(error\) \{\s*(\/\/[^\n]*\s*)*rowBand = null;\s*throw error;/);
+});
+
+test("une ligne en cours de glisser reste dans la page jusqu'au lâcher", () => {
+  const timeline = read("assets", "js", "ui", "timeline.js");
+
+  // Sortie de la page, elle ne ferait plus remonter la fin du glisser.
+  assert.match(timeline, /if \(activeDraggedRowEl\?\.isConnected\) return;/);
+  assert.match(timeline, /clearRowDraggingState\(null, "dragend"\);\s*(\/\/[^\n]*\s*)*followViewportRows\(\);/);
+});
+
+test("seule une saisie de date que ce défilement vient de sortir de la page est enregistrée", () => {
+  const timeline = read("assets", "js", "ui", "timeline.js");
+
+  assert.match(timeline, /editorWasInPage/);
+});
+
 test("à l'impression, toutes les lignes reviennent dans la page le temps d'imprimer", () => {
   const timeline = read("assets", "js", "ui", "timeline.js");
 

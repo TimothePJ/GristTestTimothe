@@ -1104,28 +1104,41 @@ test("les quatre widgets audités respectent leur mode d'intégration", () => {
   const msMain = read("MS Project/assets/js/main.js");
   const msService = read("MS Project/assets/js/services/gristService.js");
   const msConfig = read("MS Project/assets/js/config.js");
+  // MS Project lit les droits par projet dans le module commun, en mode « contexte seul » :
+  // ses propres lectures et écritures ne sont pas interceptées, et sa liste reste la sienne.
   assertScriptOrder(msHtml, [
     "grist-plugin-api.js",
+    "service-context-core.js",
+    "grist-service-context.js",
     "assets/js/main.js",
   ]);
-  assert.doesNotMatch(msHtml, /service-context|data-grist-project-controller/);
+  assert.match(msHtml, /mode:\s*["']context-only["']/);
+  assert.doesNotMatch(msHtml, /data-grist-project-controller/);
   assert.match(msHtml, /id="projectDropdown"/);
   assert.match(msMain, /fetchMsProjectRows\(requestedProject\)/);
   assert.match(msService, /grist\.ready\(\{\s*requiredAccess:\s*["']full["']\s*\}\)/);
   assert.match(msService, /fetchRowsRestFirst\(table\.sourceTable,\s*\{\s*\[sourceNameColumn\]:\s*\[normalizedProject\]\s*,?\s*\}\)/);
   assert.match(msService, /async function fetchRowsRestFirst[\s\S]*?fetchRestRows\(tableName, filter\)[\s\S]*?fetchTableRows\(tableName\)/);
   assert.doesNotMatch(msService, /GristServiceContext|restFilter/);
-  const projectOptionsSource = msService.slice(
-    msService.indexOf("export async function buildProjectOptions"),
+  // La liste vient du catalogue seul (une ligne par planning, avec son projet), jamais de la
+  // table des tâches.
+  const catalogStart = msService.indexOf("export async function fetchPlanningCatalog");
+  assert.ok(catalogStart >= 0, "fetchPlanningCatalog introuvable");
+  const catalogSource = msService.slice(
+    catalogStart,
     msService.indexOf("export async function fetchMsProjectRows")
   );
-  assert.match(msConfig, /msProjectNamesTable:\s*\{[\s\S]*sourceTable:\s*["']MsProjectNom["'][\s\S]*name:\s*["']Nom["']/);
-  assert.match(projectOptionsSource, /APP_CONFIG\.grist\.msProjectNamesTable/);
-  assert.match(projectOptionsSource, /fetchTableRows\(tableName\)/);
-  assert.doesNotMatch(projectOptionsSource, /fetchDistinctValues|msProjectTable|planningSyncTable|Nom_XML/);
+  assert.match(
+    msConfig,
+    /msProjectNamesTable:\s*\{[\s\S]*sourceTable:\s*["']MsProjectNom["'][\s\S]*name:\s*["']Nom["'][\s\S]*project:\s*["']Projet["']/
+  );
+  assert.match(catalogSource, /APP_CONFIG\.grist\.msProjectNamesTable/);
+  assert.match(catalogSource, /fetchTableRows\(tableName\)/);
+  assert.doesNotMatch(catalogSource, /fetchDistinctValues|msProjectTable|planningSyncTable|Nom_XML/);
   assert.doesNotMatch(msService, /SELECT\s+DISTINCT|\/sql/);
-  assert.match(msService, /ensureProjectNameInCatalog\(sourceFileName\)/);
-  assert.match(msService, /applyUserActionsInBatches\(actions\)/);
+  // L'import part en une seule écriture : tâches, catalogue et liens de Planning Projet.
+  assert.match(msService, /buildImportActions\(\{/);
+  assert.match(msService, /applyUserActionsAtOnce\(actions\)/);
   assert.match(msService, /planningTable\.sourceTable/);
 
   const timeOutHtml = read("Time-Out/index.html");

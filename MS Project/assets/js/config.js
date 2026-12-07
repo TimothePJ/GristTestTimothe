@@ -36,10 +36,13 @@ export const APP_CONFIG = {
       ],
     },
 
+    // Catalogue des plannings importés : une ligne par planning. `project` est une référence
+    // vers Projets2 — le projet auquel le planning appartient (un seul planning par projet).
     msProjectNamesTable: {
       sourceTable: "MsProjectNom",
       columns: {
         name: "Nom",
+        project: "Projet",
       },
     },
 

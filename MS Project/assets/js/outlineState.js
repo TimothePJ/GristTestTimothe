@@ -23,6 +23,17 @@ export function createOutlineStateStore(storage) {
     return collapsedByPlanning.get(planningName);
   }
 
+  function store(planningName) {
+    try {
+      storage.setItem(
+        OUTLINE_STORAGE_KEY_PREFIX + planningName,
+        JSON.stringify([...collapsedOf(planningName)])
+      );
+    } catch (error) {
+      console.warn("Sections repliées non enregistrées dans le navigateur :", error);
+    }
+  }
+
   return {
     getCollapsedIds(planningName) {
       return [...collapsedOf(planningName)];
@@ -32,15 +43,15 @@ export function createOutlineStateStore(storage) {
       const collapsed = collapsedOf(planningName);
       const id = String(taskId);
       if (!collapsed.delete(id)) collapsed.add(id);
+      store(planningName);
+    },
 
-      try {
-        storage.setItem(
-          OUTLINE_STORAGE_KEY_PREFIX + planningName,
-          JSON.stringify([...collapsed])
-        );
-      } catch (error) {
-        console.warn("Sections repliées non enregistrées dans le navigateur :", error);
-      }
+    // Un planning en remplace un autre (nouvel indice du même fichier) : ses tâches gardent
+    // leurs numéros uniques, les sections repliées restent donc repliées sous le nouveau nom.
+    copy(fromPlanningName, toPlanningName) {
+      if (fromPlanningName === toPlanningName) return;
+      collapsedByPlanning.set(toPlanningName, new Set(collapsedOf(fromPlanningName)));
+      store(toPlanningName);
     },
   };
 }
