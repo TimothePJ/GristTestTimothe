@@ -223,3 +223,27 @@ html.is-planning-col-resizing * {
   cursor: col-resize !important;
   user-select: none !important;
 }
+
+/* Fenêtre de lignes (ui/rowWindow.js) : sur un gros planning, seules les lignes proches de
+   l'écran sont dans la page. Deux lignes vides, au-dessus et au-dessous, gardent la place des
+   autres ; leur hauteur est posée par ui/timeline.js, la même dans les trois zones (tableau,
+   bande des barres, fond) pour que tout reste en face. */
+#msProjectTimeline .vis-labelset .vis-label.ms-row-spacer-top,
+#msProjectTimeline .vis-foreground .vis-group.ms-row-spacer-top,
+#msProjectTimeline .vis-background .vis-group.ms-row-spacer-top {
+  height: var(--ms-row-spacer-top, 0px) !important;
+  min-height: 0 !important;
+}
+
+#msProjectTimeline .vis-labelset .vis-label.ms-row-spacer-bottom,
+#msProjectTimeline .vis-foreground .vis-group.ms-row-spacer-bottom,
+#msProjectTimeline .vis-background .vis-group.ms-row-spacer-bottom {
+  height: var(--ms-row-spacer-bottom, 0px) !important;
+  min-height: 0 !important;
+}
+
+/* Les lignes entrent et sortent de la page pendant le défilement : le navigateur ne doit pas
+   recaler le défilement sur l'une d'elles, la page garde déjà exactement sa hauteur. */
+#timelineWrapper {
+  overflow-anchor: none;
+}

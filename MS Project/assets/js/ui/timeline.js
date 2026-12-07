@@ -1,4 +1,6 @@
 import { installInPlaceGroupOrdering } from "./groupOrder.js";
+import { buildRowWindow, indexItemsByGroup, planRowBand, visibleRowRange } from "./rowWindow.js";
+import { syncRowsAndBars } from "./dataSetSync.js";
 import { buildPlanningLinkTooltipHtml } from "../services/planningLinks.js";
 
 let timelineInstance = null;
@@ -40,6 +42,16 @@ let hoverTooltipRafPending = false;
 let pendingHoverTooltipEvent = null;
 let groupRecordFingerprints = new Map();
 let itemRecordFingerprints = new Map();
+// Planning complet, tel que main.js le donne. vis-timeline n'en reçoit que les lignes proches
+// de l'écran (la « bande », voir rowWindow.js).
+let allGroups = [];
+let allItemsByGroup = new Map();
+let rowBand = null;
+let rowHeight = 40;
+let rowWindowBound = false;
+let rowSpacerHeights = { top: -1, bottom: -1 };
+// Vrai le temps d'une impression : la page doit alors contenir toutes les lignes.
+let printingAllRows = false;
 
 const DRAG_DEBUG = true;
 const ENABLE_INLINE_PREVIEW = false;
@@ -1092,6 +1104,7 @@ function startDateCellEditing(cellEl) {
   activeDateEditor = {
     cellEl,
     cancel,
+    commit,
   };
 
   inputEl.addEventListener("click", (event) => {
@@ -1999,53 +2012,119 @@ export function setMsProjectOutlineToggleHandler(handler) {
   outlineToggleHandler = typeof handler === "function" ? handler : null;
 }
 
-function fingerprintTimelineRecord(record) {
-  return JSON.stringify(record);
+function readRowHeight() {
+  const value = Number.parseFloat(
+    getComputedStyle(document.documentElement).getPropertyValue("--row-height")
+  );
+  return value > 0 ? value : 40;
 }
 
-// Synchronisation différentielle : met à jour uniquement les enregistrements
-// dont l'empreinte a changé (update = ajout ou mise à jour selon vis-data) et
-// supprime ceux qui ont disparu, au lieu d'un clear()/add() systématique.
-function syncTimelineDataSet(dataSet, records = [], fingerprintCache) {
-  if (!dataSet) return;
-  const nextRecords = Array.isArray(records) ? records : [];
-  const nextIds = new Set();
-  const updatedRecords = [];
-
-  nextRecords.forEach((record) => {
-    const id = record?.id;
-    nextIds.add(id);
-    const fingerprint = fingerprintTimelineRecord(record);
-    if (fingerprintCache.get(id) !== fingerprint) {
-      // dataSet.update() fait un merge superficiel : on complète le nouvel
-      // enregistrement avec les clés disparues (mises à `undefined`) pour
-      // garantir un remplacement complet, sans repasser par clear()/add().
-      const current = dataSet.get(id);
-      if (current) {
-        const merged = { ...record };
-        Object.keys(current).forEach((key) => {
-          if (!(key in merged)) merged[key] = undefined;
-        });
-        updatedRecords.push(merged);
-      } else {
-        updatedRecords.push(record);
-      }
-      fingerprintCache.set(id, fingerprint);
-    }
+// Lignes du planning qui touchent l'écran. Le tableau commence en haut de la zone des lignes
+// de vis-timeline ; avant le premier dessin, en haut du conteneur.
+function readVisibleRows(container) {
+  const rowsEl = container.querySelector(".vis-labelset") || container;
+  return visibleRowRange({
+    rowsTop: rowsEl.getBoundingClientRect().top,
+    viewportHeight: window.innerHeight,
+    rowHeight,
+    rowCount: allGroups.length,
   });
+}
 
-  const removedIds = [];
-  fingerprintCache.forEach((_, id) => {
-    if (!nextIds.has(id)) removedIds.push(id);
+// Redessine vis-timeline tout de suite. De lui-même il attend l'image suivante après un
+// changement de lignes : pendant cette image les lignes arrivées seraient encore en bas du
+// tableau et les lignes vides à leur ancienne hauteur. Une version de vis-timeline bâtie
+// autrement garde simplement ce délai.
+function redrawTimelineNow() {
+  if (typeof timelineInstance?._origRedraw === "function") {
+    timelineInstance._origRedraw();
+  }
+}
+
+// Hauteur des deux lignes vides : celle des lignes qu'elles remplacent (timeline.css).
+function applyRowSpacerHeights(container, top, bottom) {
+  if (rowSpacerHeights.top === top && rowSpacerHeights.bottom === bottom) return;
+  rowSpacerHeights = { top, bottom };
+  container.style.setProperty("--ms-row-spacer-top", `${top}px`);
+  container.style.setProperty("--ms-row-spacer-bottom", `${bottom}px`);
+}
+
+// Bande de lignes voulue pour ce que l'écran montre : la bande en place (le même objet) tant
+// qu'elle convient.
+function planCurrentRowBand(container) {
+  return planRowBand({
+    visible: readVisibleRows(container),
+    rowCount: allGroups.length,
+    current: rowBand,
+    windowFrom: printingAllRows ? Infinity : undefined,
   });
-  if (removedIds.length) {
-    dataSet.remove(removedIds);
-    removedIds.forEach((id) => fingerprintCache.delete(id));
-  }
+}
 
-  if (updatedRecords.length) {
-    dataSet.update(updatedRecords);
+// Donne à vis-timeline les lignes proches de l'écran et leurs barres ; seul ce qui a changé
+// depuis la dernière fois lui est renvoyé. Renvoie vrai si quelque chose a changé.
+function syncRowWindow(container) {
+  if (!groupsDataSet || !itemsDataSet) return false;
+
+  rowBand = planCurrentRowBand(container);
+  const view = buildRowWindow({
+    groups: allGroups,
+    itemsByGroup: allItemsByGroup,
+    band: rowBand,
+    rowHeight,
+  });
+  applyRowSpacerHeights(container, view.topSpacerHeight, view.bottomSpacerHeight);
+
+  const changed = syncRowsAndBars({
+    groupsDataSet,
+    itemsDataSet,
+    groups: view.groups,
+    items: view.items,
+    groupFingerprints: groupRecordFingerprints,
+    itemFingerprints: itemRecordFingerprints,
+  });
+  if (changed) redrawTimelineNow();
+  return changed;
+}
+
+// La page a défilé ou la fenêtre a changé de taille : si les lignes visibles approchent du
+// bord de la bande, vis-timeline reçoit les lignes suivantes. Rien d'autre ne bouge : la page
+// garde sa hauteur, la période affichée aussi.
+function followViewportRows() {
+  if (!timelineInstance || !allGroups.length) return;
+
+  const container = getTimelineContainer();
+  if (planCurrentRowBand(container) === rowBand) return;
+
+  syncRowWindow(container);
+  // Une date en cours de saisie sur une ligne qui vient de sortir de la bande est
+  // enregistrée, comme si l'on avait cliqué ailleurs.
+  if (activeDateEditor && !activeDateEditor.cellEl.isConnected) {
+    activeDateEditor.commit();
   }
+}
+
+function bindRowWindow() {
+  if (rowWindowBound) return;
+  rowWindowBound = true;
+  window.addEventListener("scroll", followViewportRows, { passive: true });
+  window.addEventListener("resize", followViewportRows);
+  // Une impression prend toute la page, pas seulement ce que l'écran montre : toutes les
+  // lignes y reviennent le temps d'imprimer.
+  window.addEventListener("beforeprint", () => {
+    printingAllRows = true;
+    followViewportRows();
+  });
+  window.addEventListener("afterprint", () => {
+    printingAllRows = false;
+    followViewportRows();
+  });
+}
+
+// Ligne vide de la fenêtre de lignes : pas de cellules, sa hauteur vient de la feuille de style.
+function buildRowSpacerElement() {
+  const spacer = document.createElement("div");
+  spacer.className = "ms-row-spacer-fill";
+  return spacer;
 }
 
 // `keepWindow` : garde la période affichée telle quelle (repli ou dépli d'une section), au
@@ -2094,7 +2173,9 @@ export function renderMsProjectTimeline({ groups, items }, { keepWindow = false 
       // Tooltips natifs vis-timeline désactivés : un seul système de tooltip
       // délégué (bindHoverTooltip) gère l'affichage au survol.
       showTooltips: false,
-      groupTemplate: (group) => buildGroupLabelElement(group),
+      groupTemplate: (group) => (
+        group?.isRowSpacer ? buildRowSpacerElement() : buildGroupLabelElement(group)
+      ),
       groupOrder: (a, b) => a.sortIndex - b.sortIndex,
     });
     debugLog("vis Timeline instance created.");
@@ -2108,9 +2189,13 @@ export function renderMsProjectTimeline({ groups, items }, { keepWindow = false 
     bindRowDragging(container);
   }
 
-  // Mise à jour différentielle : évite de détruire et reconstruire tout le DOM.
-  syncTimelineDataSet(groupsDataSet, groups || [], groupRecordFingerprints);
-  syncTimelineDataSet(itemsDataSet, items || [], itemRecordFingerprints);
+  // vis-timeline ne reçoit que les lignes proches de l'écran, et seulement ce qui a changé :
+  // le reste du planning attend ici que la page défile jusqu'à lui.
+  allGroups = groups || [];
+  allItemsByGroup = indexItemsByGroup(items || []);
+  rowHeight = readRowHeight();
+  bindRowWindow();
+  syncRowWindow(container);
   debugLog("Datasets updated.", {
     groupCount: groupsDataSet.length,
     itemCount: itemsDataSet.length,
@@ -2228,6 +2313,9 @@ export function clearMsProjectTimeline() {
   if (itemsDataSet) itemsDataSet.clear();
   groupRecordFingerprints.clear();
   itemRecordFingerprints.clear();
+  allGroups = [];
+  allItemsByGroup = new Map();
+  rowBand = null;
 
   const rangeEl = document.getElementById("current-date-range");
   if (rangeEl) rangeEl.textContent = "";
