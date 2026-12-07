@@ -77,7 +77,7 @@ test("inactive : aucune lecture, aucun dessin", async () => {
 test("activation : « Chargement… », puis le planning fusionné et ses compteurs", async () => {
   const env = setup();
   env.controller.setActive(true);
-  assert.deepEqual(env.lastRender().options, { emptyMessage: "Chargement du planning global…", alertsOnly: false });
+  assert.deepEqual(env.lastRender().options, { emptyMessage: "Chargement du planning global…", alertsOnly: false, linkedOnly: false });
   await flush();
   assert.equal(env.loads.length, 1);
   assert.deepEqual(env.keys(), DEFAULT_KEYS);
@@ -85,6 +85,7 @@ test("activation : « Chargement… », puis le planning fusionné et ses compte
     emptyMessage: "",
     totals: { linkedFloors: 3, unlinkedFloors: 1, synthese: 1, missing: 0, stale: 1, structure: 2 },
     alertsOnly: false,
+    linkedOnly: false,
     notice: "",
   });
 });
@@ -168,6 +169,47 @@ test("« Alertes seulement » sans alerte : message, bouton toujours enfoncé", 
   assert.deepEqual(env.keys(), ["zone:zone2batb", "doc:111"]);
   env.table.callbacks.onToggleAlertsOnly();
   assert.deepEqual([env.lastRender().options.emptyMessage, env.lastRender().options.alertsOnly], ["Aucune alerte sur ce projet.", true]);
+});
+
+test("« Liés seulement » : filtre, mêmes replis, cumul avec « Alertes seulement », sans relecture", async () => {
+  const env = setup();
+  await activate(env);
+  env.table.callbacks.onToggle("level:113");
+  env.table.callbacks.onToggleLinkedOnly();
+  assert.equal(env.lastRender().options.linkedOnly, true);
+  assert.deepEqual(env.keys(), [
+    "zone:zone1batbc", "level:101", "zone:zone2batb", "level:113", "floor:zone2batb/rdc", "doc:113", "level:112",
+  ], "le niveau déplié avant le reste");
+  env.table.callbacks.onToggleAlertsOnly();
+  assert.deepEqual([env.lastRender().options.alertsOnly, env.lastRender().options.linkedOnly], [true, true]);
+  assert.equal(env.keys().includes("task:420"), true);
+  env.table.callbacks.onToggleLinkedOnly();
+  assert.deepEqual([env.lastRender().options.alertsOnly, env.lastRender().options.linkedOnly], [true, false]);
+  env.table.callbacks.onToggleAlertsOnly();
+  assert.deepEqual(env.keys(), [
+    "zone:zone1batbc", "level:101",
+    "zone:zone2batb", "level:113", "floor:zone2batb/rdc", "doc:113", "doc:111", "level:112", "floor:zone2batb/rp1", "task:600",
+    "type:zone2batb/coupes", "doc:142",
+    "zone:", "type:/ndc",
+  ], "retour à l'affichage complet, replis gardés");
+  assert.equal(env.loads.length, 1, "un filtre ne relit rien");
+});
+
+test("« Liés seulement » sans élément lié : messages du projet, de la zone, des alertes", async () => {
+  const env = setup();
+  env.data.projectRows = structureRows().filter((row) => row.id === 2 || row.id === 111 || row.id === 121);
+  env.data.planRows = [];
+  await activate(env);
+  env.table.callbacks.onToggleLinkedOnly();
+  assert.deepEqual([env.lastRender().options.emptyMessage, env.lastRender().options.linkedOnly], [
+    "Aucun étage de Synthèse lié à un coffrage sur ce projet.", true,
+  ]);
+  env.controller.setZoneFilter(ZONE_2);
+  assert.equal(env.lastRender().options.emptyMessage, "Aucun étage de Synthèse lié à un coffrage dans cette zone.");
+  env.table.callbacks.onToggleAlertsOnly();
+  assert.equal(env.lastRender().options.emptyMessage, "Aucune alerte sur les éléments liés de cette zone.");
+  env.controller.setZoneFilter("");
+  assert.equal(env.lastRender().options.emptyMessage, "Aucune alerte sur les éléments liés de ce projet.");
 });
 
 test("filtre de zone du bandeau : une section, sans nouvelle lecture", async () => {
@@ -376,6 +418,6 @@ test("lecture seule : le contrôleur ne connaît que la lecture des deux tables"
   env.table.callbacks.onToggle("level:113");
   env.table.callbacks.onToggleAlertsOnly();
   await env.controller.refresh();
-  assert.deepEqual(Object.keys(env.table.callbacks).sort(), ["onToggle", "onToggleAlertsOnly"]);
+  assert.deepEqual(Object.keys(env.table.callbacks).sort(), ["onToggle", "onToggleAlertsOnly", "onToggleLinkedOnly"]);
   assert.deepEqual(env.loads.map((args) => args.length), [0, 0]);
 });

@@ -64,6 +64,41 @@ function emitReferenceDataChangeSignal() {
   }
 }
 
+// Signal pour le widget MS Project de la même page : des liens Ligne_planning / Nom_XML
+// viennent d'être posés ou retirés, sa colonne « Planning » se relit. Aucune requête.
+// `xmlName` vide : le planning MS Project concerné n'est pas connu, il se relit par prudence.
+const PLANNING_LINKS_CHANGE_STORAGE_KEY = "grist.planning-links-change";
+
+function emitPlanningLinksChangeSignal(xmlName = "") {
+  try {
+    window.localStorage?.setItem(
+      PLANNING_LINKS_CHANGE_STORAGE_KEY,
+      JSON.stringify({
+        at: Date.now(),
+        source: "planning-projet",
+        xmlName: toText(xmlName),
+        nonce: Math.random(),
+      })
+    );
+  } catch (_error) {
+    // localStorage can be unavailable in embedded contexts.
+  }
+}
+
+// Des actions posent-elles ou retirent-elles le lien d'une ligne avec une tâche MS Project ?
+export function touchesPlanningLinks(
+  actions = [],
+  tableName = APP_CONFIG.grist.planningTable?.sourceTable
+) {
+  const columns = APP_CONFIG.grist.planningTable?.columns || {};
+  const linkColumns = [columns.lignePlanning || "Ligne_planning", columns.nomXml || "Nom_XML"];
+  return actions.some((action) => {
+    if (action?.[0] !== "UpdateRecord" || action?.[1] !== tableName) return false;
+    const fields = action[3] || {};
+    return linkColumns.some((column) => Object.prototype.hasOwnProperty.call(fields, column));
+  });
+}
+
 function getGrist() {
   if (window.grist) {
     return window.grist;
@@ -2032,6 +2067,7 @@ export async function updatePlanningFromMsProjectDrop(drop = {}) {
   );
 
   await applyUserActionsInChunks(actions);
+  emitPlanningLinksChangeSignal(drop.xmlName);
   const referenceDateLimiteUpdatedCount = await syncReferenceDateLimitesFromContext(
     referenceSyncContext,
     columns
@@ -2300,6 +2336,7 @@ export async function updatePlanningGroupZoneFromPlanningDrop({
   );
 
   await applyUserActionsInChunks(actions);
+  if (touchesPlanningLinks(actions, table.sourceTable)) emitPlanningLinksChangeSignal();
   const referenceDateLimiteUpdatedCount = await syncReferenceDateLimitesFromContext(
     referenceSyncContext,
     columns
@@ -2523,6 +2560,7 @@ export async function updatePlanningZoneFromZoneHeaderDrop({
   );
 
   await applyUserActionsInChunks(actions);
+  if (touchesPlanningLinks(actions, table.sourceTable)) emitPlanningLinksChangeSignal();
   const referenceDateLimiteUpdatedCount = await syncReferenceDateLimitesFromContext(
     referenceSyncContext,
     columns
@@ -2712,6 +2750,7 @@ export async function initializePlanningRow(rowId) {
   await grist.docApi.applyUserActions([
     ["UpdateRecord", table.sourceTable, recordId, updates],
   ]);
+  emitPlanningLinksChangeSignal();
 }
 
 export async function reorganizePlanningRowForTypeChange({ rowId, oldTypeDoc, newTypeDoc }) {

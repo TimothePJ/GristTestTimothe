@@ -532,16 +532,20 @@ function typeNode(entry, zone) {
   };
 }
 
+// Contenu direct d'une zone ; `linked` : il relie la Synthèse à la Structure (niveau étage ⇄
+// coffrage, ou étage lié à un coffrage d'une autre zone) — ce que garde « Liés seulement ».
+function zoneChild(entry, zone, limits) {
+  if (entry.kind === "level") return { ...levelNode(entry, zone, limits), linked: true };
+  if (entry.kind === "floor") return { ...floorNode(entry.node, 1, zone, limits), linked: entry.node.check.linked };
+  if (entry.kind === "formwork") return { ...formworkNode(entry, 1, zone), linked: false };
+  if (entry.kind === "type") return { ...typeNode(entry, zone), linked: false };
+  if (entry.kind === "doc") return { ...docNode(entry.doc, "doc", 1, zone), linked: false };
+  const [line] = syntheseLines(zone, [{ kind: "task", task: entry.task }], limits);
+  return { line: syntheseLine(line, 1), own: emptyCounts(), alerts: [], children: [], linked: false };
+}
+
 function zoneNode(zone, limits) {
-  const children = zone.entries.map((entry) => {
-    if (entry.kind === "level") return levelNode(entry, zone, limits);
-    if (entry.kind === "formwork") return formworkNode(entry, 1, zone);
-    if (entry.kind === "floor") return floorNode(entry.node, 1, zone, limits);
-    if (entry.kind === "type") return typeNode(entry, zone);
-    if (entry.kind === "doc") return docNode(entry.doc, "doc", 1, zone);
-    const [line] = syntheseLines(zone, [{ kind: "task", task: entry.task }], limits);
-    return { line: syntheseLine(line, 1), own: emptyCounts(), alerts: [], children: [] };
-  });
+  const children = zone.entries.map((entry) => zoneChild(entry, zone, limits));
   return {
     line: baseLine({
       key: `zone:${zone.zoneKey}`,
@@ -592,15 +596,26 @@ function stateOf(node) {
 // Les lignes affichées, dans l'ordre, avec leur état, et les compteurs de la barre d'état.
 // Par défaut : zones dépliées, tout le reste replié ; `toggledKeys` porte les clés des lignes
 // que l'utilisateur a basculées. `alertsOnly` : seulement les lignes en alerte et leurs
-// parentes, dépliées. `zoneFilter` : le nom de la zone du bandeau ("" : toutes).
-export function buildGlobalRowModel(planning, { zoneFilter = "", toggledKeys = new Set(), alertsOnly = false } = {}) {
+// parentes, dépliées. `linkedOnly` : seulement ce qui relie la Synthèse à la Structure (niveaux
+// étage ⇄ coffrage, étages liés à un coffrage d'une autre zone), avec tout leur contenu, repliés
+// comme d'habitude ; les deux se cumulent. `zoneFilter` : le nom de la zone du bandeau ("" : toutes).
+export function buildGlobalRowModel(planning, {
+  zoneFilter = "",
+  toggledKeys = new Set(),
+  alertsOnly = false,
+  linkedOnly = false,
+} = {}) {
   const filterKey = zoneKeyOf(zoneFilter);
   const zones = (planning?.zones || []).filter((zone) => !filterKey || zone.zoneKey === filterKey);
   const totals = { linkedFloors: 0, unlinkedFloors: 0, ...emptyCounts() };
   const lines = [];
+  // Seul le contenu direct d'une zone porte `linked` : plus bas, tout est gardé.
+  const shown = (node) => (!alertsOnly || hasAlerts(node.counts)) && (!linkedOnly || node.linked !== false);
   const visit = (node) => {
-    if (alertsOnly && !hasAlerts(node.counts)) return;
-    const expandable = node.children.some((child) => !alertsOnly || hasAlerts(child.counts));
+    if (!shown(node)) return;
+    // « Liés seulement » : une zone sans lien n'apparaît pas.
+    if (linkedOnly && node.line.kind === "zone" && !node.children.some(shown)) return;
+    const expandable = node.children.some(shown);
     const collapsedByDefault = !alertsOnly && node.line.kind !== "zone";
     const collapsed = expandable && (toggledKeys.has(node.line.key) ? !collapsedByDefault : collapsedByDefault);
     const late = node.counts.synthese > 0;

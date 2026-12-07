@@ -5,9 +5,10 @@
   --col-end: 116px;
   --col-duration: 64px;
   --col-team: 84px;
+  --col-planning-link: 140px;
 
   --left-pad-x: 4px;
-  --left-grid-width: calc(var(--col-id) + var(--col-task) + var(--col-start) + var(--col-end) + var(--col-duration) + var(--col-team));
+  --left-grid-width: calc(var(--col-id) + var(--col-task) + var(--col-start) + var(--col-end) + var(--col-duration) + var(--col-team) + var(--col-planning-link));
   --left-panel-width: calc(var(--left-grid-width) + (var(--left-pad-x) * 2));
   --row-height: 40px;
   --toolbar-height: 78px;
@@ -156,7 +157,7 @@ body * {
 
 .ms-project-header-left {
   display: grid;
-  grid-template-columns: var(--col-id) var(--col-task) var(--col-start) var(--col-end) var(--col-duration) var(--col-team);
+  grid-template-columns: var(--col-id) var(--col-task) var(--col-start) var(--col-end) var(--col-duration) var(--col-team) var(--col-planning-link);
   width: 100%;
   min-height: var(--ms-timeline-axis-height);
   padding: 0 var(--left-pad-x);
@@ -384,7 +385,7 @@ body * {
 
 #msProjectTimeline .group-row-grid {
   display: grid !important;
-  grid-template-columns: var(--col-id) var(--col-task) var(--col-start) var(--col-end) var(--col-duration) var(--col-team) !important;
+  grid-template-columns: var(--col-id) var(--col-task) var(--col-start) var(--col-end) var(--col-duration) var(--col-team) var(--col-planning-link) !important;
   align-items: center !important;
   width: 100% !important;
   min-height: var(--row-height) !important;
@@ -437,7 +438,7 @@ body.ms-row-dragging {
   user-select: none;
   z-index: 1000002;
   display: grid;
-  grid-template-columns: var(--col-id) var(--col-task) var(--col-start) var(--col-end) var(--col-duration) var(--col-team);
+  grid-template-columns: var(--col-id) var(--col-task) var(--col-start) var(--col-end) var(--col-duration) var(--col-team) var(--col-planning-link);
   align-items: center;
   min-height: var(--row-height);
   max-width: min(920px, calc(100vw - 24px));
@@ -1289,6 +1290,7 @@ body.ms-row-dragging {
     --col-end: 116px;
     --col-duration: 64px;
     --col-team: 84px;
+    --col-planning-link: 140px;
   }
 
   #toolbar {

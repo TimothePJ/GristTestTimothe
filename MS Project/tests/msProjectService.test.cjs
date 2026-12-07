@@ -155,3 +155,53 @@ test("une ligne sans niveau reste dans la section de la ligne qui la précède",
   assert.deepEqual(open.groups.map((group) => group.outlineDepth), [0, 1, 1, 0]);
   assert.deepEqual(names(folded), ["A", "B"]);
 });
+
+/* ---------- Colonne « Planning » : éléments de Planning Projet reliés à chaque tâche ---------- */
+
+async function buildWithLinks(rows, links, { sortMode = "xml-order" } = {}) {
+  const { buildTimelineDataFromMsProjectRows } = await import(serviceUrl);
+  const { indexPlanningLinks } = await import(
+    pathToFileURL(path.join(__dirname, "..", "assets", "js", "services", "planningLinks.js")).href
+  );
+  return buildTimelineDataFromMsProjectRows(rows, PLANNING, sortMode, {
+    planningLinks: indexPlanningLinks(links),
+  });
+}
+
+function planningLink(uniqueNumber, rowId, number, name) {
+  return { uniqueNumber, rowId, number, name, zone: "Zone A", typeDoc: "COFFRAGE", service: "Structure" };
+}
+
+test("chaque ligne porte les éléments de Planning Projet reliés à sa tâche", async () => {
+  const rows = inFileOrder([taskRow(1, "A", ""), taskRow(2, "B", ""), taskRow(3, "C", "")]);
+
+  const data = await buildWithLinks(rows, [
+    planningLink("1", 11, "001", "RDC"),
+    planningLink(3, 12, "002", "R+1"),
+    planningLink("3", 13, "003", "R+2"),
+  ]);
+
+  assert.equal(groupNamed(data, "A").planningLink.text, "001 — RDC");
+  assert.equal(groupNamed(data, "B").planningLink.text, "");
+  assert.equal(groupNamed(data, "C").planningLink.text, "…");
+  assert.deepEqual(
+    groupNamed(data, "C").planningLink.entries.map((entry) => entry.label),
+    ["002 — R+1", "003 — R+2"]
+  );
+});
+
+test("les liens suivent la tâche quel que soit le tri", async () => {
+  const rows = inFileOrder([taskRow(1, "A", ""), taskRow(2, "B", "")]);
+
+  for (const sortMode of ["xml-order", "chronological", "planning-number"]) {
+    const data = await buildWithLinks(rows, [planningLink("2", 11, "001", "RDC")], { sortMode });
+    assert.equal(groupNamed(data, "B").planningLink.text, "001 — RDC", sortMode);
+    assert.equal(groupNamed(data, "A").planningLink.text, "", sortMode);
+  }
+});
+
+test("sans liens fournis, la colonne reste vide", async () => {
+  const data = await build(inFileOrder([taskRow(1, "A", "")]));
+
+  assert.deepEqual(groupNamed(data, "A").planningLink, { text: "", count: 0, entries: [] });
+});

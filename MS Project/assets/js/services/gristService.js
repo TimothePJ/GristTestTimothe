@@ -1389,4 +1389,44 @@ export async function fetchMsProjectRows(selectedProject = "") {
   return filteredRows;
 }
 
+// Colonne « Planning » : éléments de Planning_Projet reliés aux tâches d'un planning MS Project,
+// selon la règle de la synchronisation des dates — Ligne_planning porte le numéro unique de la
+// tâche et Nom_XML le nom du planning. Simple lecture, filtrée sur le nom du planning.
+export async function fetchPlanningLinks(xmlName = "") {
+  const planningTable = APP_CONFIG.grist.planningSyncTable;
+  const normalizedXmlName = toText(xmlName);
+  if (!planningTable?.enabled || !planningTable?.sourceTable || !normalizedXmlName) return [];
+
+  const columns = planningTable.columns || {};
+  const nomXmlColumn = toText(columns.nomXml);
+  const rows = await fetchRowsFilteredOrFull(
+    planningTable.sourceTable,
+    nomXmlColumn ? { [nomXmlColumn]: [normalizedXmlName] } : null
+  );
+
+  const idCol = columns.id || "id";
+  const lineCol = resolveColumn(rows, columns.linePlanning, planningTable.linePlanningCandidates || []);
+  const nomXmlCol = resolveColumn(rows, columns.nomXml, planningTable.nomXmlCandidates || []);
+  const numberCol = resolveColumn(rows, columns.number || "ID2", ["ID2"]);
+  const nameCol = resolveColumn(rows, columns.taskName || "Taches", ["Taches", "Tache"]);
+  const zoneCol = resolveColumn(rows, columns.zone || "Zone", ["Zone"]);
+  const typeDocCol = resolveColumn(rows, columns.typeDoc || "Type_doc", ["Type_doc", "TypeDoc"]);
+  const serviceCol = resolveColumn(rows, columns.service || SERVICE_COLUMN, [SERVICE_COLUMN]);
+  if (!lineCol) return [];
+
+  // Au repli, la table entière arrive : seules les lignes de ce planning comptent.
+  return rows
+    .filter((row) => toText(row?.[lineCol]))
+    .filter((row) => !nomXmlCol || toText(row?.[nomXmlCol]) === normalizedXmlName)
+    .map((row) => ({
+      uniqueNumber: row[lineCol],
+      rowId: row[idCol],
+      number: numberCol ? toText(row[numberCol]) : "",
+      name: nameCol ? toText(row[nameCol]) : "",
+      zone: zoneCol ? toText(row[zoneCol]) : "",
+      typeDoc: typeDocCol ? toText(row[typeDocCol]) : "",
+      service: serviceCol ? toText(row[serviceCol]) : "",
+    }));
+}
+
 export { toText };

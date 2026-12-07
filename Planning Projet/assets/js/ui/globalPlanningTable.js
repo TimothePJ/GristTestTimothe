@@ -142,6 +142,7 @@ function safeStorage(win) {
 export function createGlobalPlanningTable(host, {
   onToggle,
   onToggleAlertsOnly,
+  onToggleLinkedOnly,
 } = {}, {
   createGantt = null,
   doc = document,
@@ -192,6 +193,12 @@ export function createGlobalPlanningTable(host, {
   const notice = createElement(doc, "span", "gpl-bar__notice");
   notice.setAttribute("role", "alert");
   notice.hidden = true;
+  // « Liés seulement » : ce qui relie la Synthèse à la Structure ; se cumule avec les alertes.
+  const linkedButton = createElement(doc, "button", "gpl-bar__button gpl-bar__button--linked", "Liés seulement");
+  linkedButton.type = "button";
+  linkedButton.dataset.serviceContextNavigation = "";
+  linkedButton.setAttribute("aria-pressed", "false");
+  linkedButton.title = "Ne garder que les étages de Synthèse liés à un coffrage de Structure, avec leur coffrage";
   const alertsButton = createElement(doc, "button", "gpl-bar__button", "Alertes seulement");
   alertsButton.type = "button";
   alertsButton.dataset.serviceContextNavigation = "";
@@ -199,6 +206,7 @@ export function createGlobalPlanningTable(host, {
   alertsButton.title = "Ne garder que les lignes en alerte";
   bar.appendChild(counts);
   bar.appendChild(notice);
+  bar.appendChild(linkedButton);
   bar.appendChild(alertsButton);
 
   root.appendChild(scroller);
@@ -268,6 +276,7 @@ export function createGlobalPlanningTable(host, {
     const lineElement = toggle ? closestOf(toggle, "stt-line") : null;
     if (lineElement) onToggle?.(lineElement.dataset.lineKey);
   });
+  linkedButton.addEventListener("click", () => onToggleLinkedOnly?.());
   alertsButton.addEventListener("click", () => onToggleAlertsOnly?.());
 
   applyWidth(leftWidth);
@@ -275,7 +284,7 @@ export function createGlobalPlanningTable(host, {
   return {
     // `lines` : le modèle de lignes (buildGlobalRowModel). `emptyMessage` remplace les lignes ;
     // `totals` alimente la barre d'état ; `notice` y signale une relecture en échec.
-    render(lines, { emptyMessage = "", totals = null, alertsOnly = false, notice: noticeText = "" } = {}) {
+    render(lines, { emptyMessage = "", totals = null, alertsOnly = false, linkedOnly = false, notice: noticeText = "" } = {}) {
       const list = emptyMessage ? [] : Array.isArray(lines) ? lines : [];
       empty.textContent = emptyMessage;
       empty.hidden = !emptyMessage;
@@ -288,6 +297,9 @@ export function createGlobalPlanningTable(host, {
       alertsButton.setAttribute("aria-pressed", String(Boolean(alertsOnly)));
       if (alertsOnly) alertsButton.classList.add("is-active");
       else alertsButton.classList.remove("is-active");
+      linkedButton.setAttribute("aria-pressed", String(Boolean(linkedOnly)));
+      if (linkedOnly) linkedButton.classList.add("is-active");
+      else linkedButton.classList.remove("is-active");
       applyWidth(leftWidth);
     },
   };

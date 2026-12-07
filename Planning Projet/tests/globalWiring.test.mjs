@@ -113,6 +113,8 @@ test("styles du tableau : colonne « État », pastilles par ton, niveau lié, c
   assert.equal(/--gpl-formwork-bg|\.gpl-line--formwork \.stt-left/.test(css), false, "coffrage : la couleur de son type, pas une couleur à part");
   assert.match(css, /\.gpl-line--floor \.stt-left\s*\{[^}]*background:\s*var\(--stt-floor-bg\);/);
   assert.match(css, /\.gpl-bar__button\.is-active\s*\{/);
+  // « Liés seulement » enfoncé : le bleu du tableau, pas le rouge réservé aux alertes.
+  assert.match(css, /\.gpl-bar__button--linked\.is-active\s*\{[^}]*border-color:\s*var\(--stt-accent\);[^}]*background:\s*var\(--stt-accent\);/);
 });
 
 // Lignes des documents Structure : la couleur de leur type dans le tableau du planning Structure

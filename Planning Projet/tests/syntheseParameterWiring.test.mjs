@@ -110,8 +110,8 @@ test("main.js : bindSyntheseParameterDialog est appelé au démarrage", () => {
 });
 
 test("versions servies", () => {
-  assert.ok(html.includes("main.js?v=20261202-fluide1"));
-  assert.ok(html.includes("styles.css?v=20261202-fluide1"));
+  assert.ok(html.includes("main.js?v=20261204-lies1"));
+  assert.ok(html.includes("styles.css?v=20261204-lies1"));
 });
 
 test("main.js : erreurs d'enregistrement lisibles (userMessage), droits revérifiés, ouverture gardée", () => {

@@ -1,6 +1,7 @@
 import { APP_CONFIG } from "../config.js";
 import { toText } from "./gristService.js";
 import { resolveRowStyle } from "./rowStyle.js";
+import { describePlanningLinks, planningLinkKey } from "./planningLinks.js";
 
 function toNumber(value) {
   if (value == null || value === "") return null;
@@ -114,13 +115,14 @@ function escapeHtml(value) {
 function buildGroupContent(row) {
   const titleClass = row.isTitleRow || row.isBoldRow ? " row-is-title" : "";
   return `
-    <div class="group-row-grid${titleClass}" style="display:grid;grid-template-columns:var(--col-id) var(--col-task) var(--col-start) var(--col-end) var(--col-duration) var(--col-team);align-items:center;width:var(--left-grid-width);min-height:var(--row-height);padding:0 var(--left-pad-x);box-sizing:content-box;">
+    <div class="group-row-grid${titleClass}" style="display:grid;grid-template-columns:var(--col-id) var(--col-task) var(--col-start) var(--col-end) var(--col-duration) var(--col-team) var(--col-planning-link);align-items:center;width:var(--left-grid-width);min-height:var(--row-height);padding:0 var(--left-pad-x);box-sizing:content-box;">
       <div class="cell-id">${escapeHtml(row.id)}</div>
       <div class="cell-task">${escapeHtml(row.task)}</div>
       <div class="cell-start">${escapeHtml(row.start)}</div>
       <div class="cell-end">${escapeHtml(row.end)}</div>
       <div class="cell-duration">${escapeHtml(row.durationLabel)}</div>
       <div class="cell-team">${escapeHtml(row.teamLabel)}</div>
+      <div class="cell-planning-link">${escapeHtml(row.planningLink?.text)}</div>
     </div>
   `;
 }
@@ -598,7 +600,7 @@ export function buildTimelineDataFromMsProjectRows(
   rawRows,
   selectedProject = "",
   sortMode = "xml-order",
-  { collapsedIds = [] } = {}
+  { collapsedIds = [], planningLinks = null } = {}
 ) {
   const config = APP_CONFIG.grist.msProjectTable;
   const columns = config.columns;
@@ -654,6 +656,8 @@ export function buildTimelineDataFromMsProjectRows(
       }),
       indicatorLabel: indicator,
       effortValue: effort,
+      // Éléments de Planning Projet reliés à la tâche (colonne « Planning »).
+      planningLink: describePlanningLinks(planningLinks?.get(planningLinkKey(uniqueNumber))),
       projectLabel: projectFilterColumn ? toText(rawRow[projectFilterColumn]) : "",
       sourceIndex: index,
     };
@@ -700,6 +704,7 @@ export function buildTimelineDataFromMsProjectRows(
       levelLabel: row.levelLabel,
       indicatorLabel: row.indicatorLabel,
       effortValue: row.effortValue,
+      planningLink: row.planningLink,
       // Rang dans le planning complet : replier une section ne renumérote pas les lignes
       // qui restent, vis-timeline n'a donc pas à les redessiner.
       sortIndex: index,

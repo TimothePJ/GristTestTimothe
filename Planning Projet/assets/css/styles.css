@@ -4217,6 +4217,12 @@ body.is-global-space #zoneDropdown option:disabled {
   color: #fff;
 }
 
+/* « Liés seulement » enfoncé : le bleu du tableau, le rouge restant réservé aux alertes. */
+.gpl-bar__button--linked.is-active {
+  border-color: var(--stt-accent);
+  background: var(--stt-accent);
+}
+
 /* ARCHIVE vue Synthese v1 (jusqu'à la fin du fichier) : ces règles ne
    s'appliquent plus, le balisage et main.js sont désactivés. Gardé pour trace. */
 

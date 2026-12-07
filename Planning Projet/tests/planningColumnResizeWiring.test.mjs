@@ -155,6 +155,6 @@ test("styles : curseur de largeur partout pendant le glisser d'une colonne", () 
 // Les poignées sont ajoutées par le code : le balisage de l'en-tête reste celui que lit l'export Excel.
 test("index.html garde son en-tête et charge la nouvelle version", () => {
   assert.equal(html.includes("planning-col-resize"), false);
-  assert.ok(html.includes("main.js?v=20261202-fluide1"));
-  assert.ok(html.includes("styles.css?v=20261202-fluide1"));
+  assert.ok(html.includes("main.js?v=20261204-lies1"));
+  assert.ok(html.includes("styles.css?v=20261204-lies1"));
 });

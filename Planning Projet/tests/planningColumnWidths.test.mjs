@@ -195,3 +195,18 @@ test("un volet plus large que ce que la fenêtre permet ne saute pas quand on r�
   assert.equal(paneWidthDuringResize(start, 50), 1044);
   assert.equal(paneWidthDuringResize(start, -100), 944, "il suit la colonne qui rétrécit");
 });
+
+// Un autre tableau (MS Project) relit ses largeurs mémorisées sur ses propres colonnes, pas sur
+// celles du planning Structure.
+const OTHER_COLUMNS = [
+  { key: "id", label: "No" },
+  { key: "task", label: "Tache" },
+  { key: "planning-link", label: "Planning Projet" },
+];
+
+test("les largeurs mémorisées d'un autre tableau ne gardent que ses colonnes", () => {
+  assert.deepEqual(
+    readColumnWidths(JSON.stringify({ id: 70, task: 400.4, "planning-link": 20, retards: 90 }), OTHER_COLUMNS),
+    { id: 70, task: 400, "planning-link": 36 }
+  );
+});
