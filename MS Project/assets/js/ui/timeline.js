@@ -1,6 +1,6 @@
 import { installInPlaceGroupOrdering } from "./groupOrder.js";
 import { buildRowWindow, indexItemsByGroup, planRowBand, visibleRowRange } from "./rowWindow.js";
-import { syncRowsAndBars } from "./dataSetSync.js";
+import { createSerialSync, syncRowsAndBars } from "./dataSetSync.js";
 import { buildPlanningLinkTooltipHtml } from "../services/planningLinks.js";
 
 let timelineInstance = null;
@@ -1663,6 +1663,8 @@ function bindGlobalRowDragging() {
         y: event?.clientY,
       });
       clearRowDraggingState(null, "dragend");
+      // La bande n'a pas suivi le défilement pendant le glisser : elle se recale.
+      followViewportRows();
     },
     true
   );
@@ -2060,11 +2062,10 @@ function planCurrentRowBand(container) {
   });
 }
 
-// Donne à vis-timeline les lignes proches de l'écran et leurs barres ; seul ce qui a changé
-// depuis la dernière fois lui est renvoyé. Renvoie vrai si quelque chose a changé.
-function syncRowWindow(container) {
-  if (!groupsDataSet || !itemsDataSet) return false;
-
+// Une passe : la bande voulue pour ce que l'écran montre, donnée à vis-timeline. Lit le
+// planning du moment (`allGroups`) : rejouée après un nouvel affichage, elle le prend en compte.
+function applyRowWindow() {
+  const container = getTimelineContainer();
   rowBand = planCurrentRowBand(container);
   const view = buildRowWindow({
     groups: allGroups,
@@ -2074,7 +2075,7 @@ function syncRowWindow(container) {
   });
   applyRowSpacerHeights(container, view.topSpacerHeight, view.bottomSpacerHeight);
 
-  const changed = syncRowsAndBars({
+  return syncRowsAndBars({
     groupsDataSet,
     itemsDataSet,
     groups: view.groups,
@@ -2082,6 +2083,25 @@ function syncRowWindow(container) {
     groupFingerprints: groupRecordFingerprints,
     itemFingerprints: itemRecordFingerprints,
   });
+}
+
+// Une synchronisation demandée pendant qu'une autre s'applique attend son tour (dataSetSync.js).
+const runRowWindowSync = createSerialSync(applyRowWindow);
+
+// Donne à vis-timeline les lignes proches de l'écran et leurs barres ; seul ce qui a changé
+// depuis la dernière fois lui est renvoyé. Renvoie vrai si quelque chose a changé.
+function syncRowWindow() {
+  if (!groupsDataSet || !itemsDataSet) return false;
+
+  let changed = false;
+  try {
+    changed = runRowWindowSync();
+  } catch (error) {
+    // vis-timeline n'a pas tout reçu : la bande est à refaire au prochain défilement, même
+    // si les lignes visibles n'ont pas bougé.
+    rowBand = null;
+    throw error;
+  }
   if (changed) redrawTimelineNow();
   return changed;
 }
@@ -2091,14 +2111,21 @@ function syncRowWindow(container) {
 // garde sa hauteur, la période affichée aussi.
 function followViewportRows() {
   if (!timelineInstance || !allGroups.length) return;
+  // Une ligne en cours de glisser reste dans la page jusqu'au lâcher : sortie de la page,
+  // elle ne ferait plus remonter la fin du glisser et la page resterait en mode « glisser ».
+  // La bande se recale au lâcher.
+  if (activeDraggedRowEl?.isConnected) return;
 
   const container = getTimelineContainer();
   if (planCurrentRowBand(container) === rowBand) return;
 
-  syncRowWindow(container);
-  // Une date en cours de saisie sur une ligne qui vient de sortir de la bande est
-  // enregistrée, comme si l'on avait cliqué ailleurs.
-  if (activeDateEditor && !activeDateEditor.cellEl.isConnected) {
+  const editorCell = activeDateEditor?.cellEl || null;
+  const editorWasInPage = Boolean(editorCell?.isConnected);
+  syncRowWindow();
+  // Une date en cours de saisie sur une ligne que ce défilement vient de sortir de la page
+  // est enregistrée, comme si l'on avait cliqué ailleurs. (Chrome le fait de lui-même quand
+  // le champ quitte la page ; les autres navigateurs non.)
+  if (editorWasInPage && activeDateEditor?.cellEl === editorCell && !editorCell.isConnected) {
     activeDateEditor.commit();
   }
 }
@@ -2195,7 +2222,7 @@ export function renderMsProjectTimeline({ groups, items }, { keepWindow = false 
   allItemsByGroup = indexItemsByGroup(items || []);
   rowHeight = readRowHeight();
   bindRowWindow();
-  syncRowWindow(container);
+  syncRowWindow();
   debugLog("Datasets updated.", {
     groupCount: groupsDataSet.length,
     itemCount: itemsDataSet.length,

@@ -74,6 +74,9 @@ const sharedUtilsUrl = `${pathToFileURL(
   path.join(__dirname, "..", "..", "gestion-depenses2", "assets", "js", "utils")
 ).href}/`;
 
+// Modules purs du widget, voisins du service : même raison, même remède.
+const serviceDirUrl = `${pathToFileURL(path.dirname(servicePath)).href}/`;
+
 let moduleSequence = 0;
 
 async function loadService({ grist, fetch = null, DOMParser = null, config = TEST_CONFIG }) {
@@ -83,6 +86,9 @@ async function loadService({ grist, fetch = null, DOMParser = null, config = TES
   ).replaceAll(
     '"../../../../gestion-depenses2/assets/js/utils/',
     `"${sharedUtilsUrl}`
+  ).replaceAll(
+    'from "./',
+    `from "${serviceDirUrl}`
   );
   global.__MS_PROJECT_TEST_CONFIG = config;
   global.window = { grist, fetch };
@@ -134,37 +140,51 @@ function createGristHarness(
           throw new Error(`écriture ${refusedTable} refusée`);
         }
 
+        const addRow = (table, fields) => {
+          const id = nextId++;
+          const columns = new Set([...Object.keys(table), ...Object.keys(fields), "id"]);
+          const currentLength = Array.isArray(table.id) ? table.id.length : 0;
+          for (const column of columns) {
+            if (!Array.isArray(table[column])) {
+              table[column] = Array(currentLength).fill(null);
+            }
+            table[column].push(column === "id" ? id : (fields[column] ?? null));
+          }
+        };
+        const removeRow = (table, rowId) => {
+          const index = table.id.indexOf(rowId);
+          if (index >= 0) {
+            Object.values(table).forEach((values) => {
+              if (Array.isArray(values)) values.splice(index, 1);
+            });
+          }
+        };
+        const updateRow = (table, rowId, fields) => {
+          const index = table.id.indexOf(rowId);
+          if (index >= 0) {
+            Object.entries(fields).forEach(([column, value]) => {
+              if (!Array.isArray(table[column])) {
+                table[column] = Array(table.id.length).fill(null);
+              }
+              table[column][index] = value;
+            });
+          }
+        };
+        // Champs de la ligne `position` d'une action groupée : { colonne: [valeurs] }.
+        const fieldsAt = (columns, position) => Object.fromEntries(
+          Object.entries(columns).map(([column, values]) => [column, values[position]])
+        );
+
         for (const [kind, tableName, rowId, fields = {}] of actions) {
           const table = tables[tableName];
           if (!table) throw new Error(`Table inconnue: ${tableName}`);
-          if (kind === "AddRecord") {
-            const id = nextId++;
-            const columns = new Set([...Object.keys(table), ...Object.keys(fields), "id"]);
-            const currentLength = Array.isArray(table.id) ? table.id.length : 0;
-            for (const column of columns) {
-              if (!Array.isArray(table[column])) {
-                table[column] = Array(currentLength).fill(null);
-              }
-              table[column].push(column === "id" ? id : (fields[column] ?? null));
-            }
-          } else if (kind === "RemoveRecord") {
-            const index = table.id.indexOf(rowId);
-            if (index >= 0) {
-              Object.values(table).forEach((values) => {
-                if (Array.isArray(values)) values.splice(index, 1);
-              });
-            }
-          } else if (kind === "UpdateRecord") {
-            const index = table.id.indexOf(rowId);
-            if (index >= 0) {
-              Object.entries(fields).forEach(([column, value]) => {
-                if (!Array.isArray(table[column])) {
-                  table[column] = Array(table.id.length).fill(null);
-                }
-                table[column][index] = value;
-              });
-            }
-          }
+          if (kind === "AddRecord") addRow(table, fields);
+          else if (kind === "RemoveRecord") removeRow(table, rowId);
+          else if (kind === "UpdateRecord") updateRow(table, rowId, fields);
+          else if (kind === "BulkAddRecord") rowId.forEach((_id, position) => addRow(table, fieldsAt(fields, position)));
+          else if (kind === "BulkRemoveRecord") rowId.forEach((id) => removeRow(table, id));
+          else if (kind === "BulkUpdateRecord") rowId.forEach((id, position) => updateRow(table, id, fieldsAt(fields, position)));
+          else throw new Error(`Action inconnue: ${kind}`);
         }
       },
     },
@@ -261,11 +281,21 @@ function emptyMsProjectTable() {
   };
 }
 
-test("le démarrage construit les options uniquement depuis MsProjectNom", async () => {
+// Import tel que le widget le fait : lecture du fichier, puis écriture pour un projet. Sauf
+// indication contraire, le planning remplacé est celui du catalogue qui porte déjà ce nom.
+async function importFile(service, file, { projectRef = 7, replaced } = {}) {
+  const parsed = await service.readMsProjectXmlFile(file);
+  const replacedPlannings = replaced || (await service.fetchPlanningCatalog({ forceRefresh: true }))
+    .rows.filter((row) => row.name === parsed.sourceFileName);
+  return service.importMsProjectPlanning({ parsed, projectRef, replaced: replacedPlannings });
+}
+
+test("le catalogue des plannings est lu dans MsProjectNom seul, avec le projet de chacun", async () => {
   const harness = createGristHarness({
     MsProjectNom: {
-      id: [1, 2, 3, 4, 5, 6],
-      Nom: [" Projet B ", "", null, "Projet A", "Projet B", "   "],
+      id: [1, 2, 3, 4, 5],
+      Nom: [" Planning B ", "", null, "Planning A", "   "],
+      Projet: [4, 3, 0, 3, 0],
     },
     MsProject: {
       id: [10],
@@ -274,11 +304,41 @@ test("le démarrage construit les options uniquement depuis MsProjectNom", async
   });
   const service = await loadService({ grist: harness.grist, fetch: harness.fetch });
 
-  const names = await service.buildProjectOptions();
+  const catalog = await service.fetchPlanningCatalog();
 
-  assert.deepEqual(names, ["Projet A", "Projet B"]);
+  assert.deepEqual(catalog.rows, [
+    { rowId: 1, name: "Planning B", projectRef: 4 },
+    { rowId: 4, name: "Planning A", projectRef: 3 },
+  ]);
+  assert.equal(catalog.projectColumnMissing, false);
   assert.deepEqual(harness.fetchCalls.map((call) => call.tableName), ["MsProjectNom"]);
   assert.deepEqual(harness.restCalls, []);
+});
+
+test("le catalogue n'est relu que sur demande", async () => {
+  const harness = createGristHarness({
+    MsProjectNom: { id: [1], Nom: ["Planning A"], Projet: [3] },
+  });
+  const service = await loadService({ grist: harness.grist, fetch: harness.fetch });
+
+  await service.fetchPlanningCatalog();
+  await service.fetchPlanningCatalog();
+  assert.equal(harness.fetchCalls.length, 1, "la seconde lecture vient du cache");
+
+  await service.fetchPlanningCatalog({ forceRefresh: true });
+  assert.equal(harness.fetchCalls.length, 2);
+});
+
+test("une table MsProjectNom sans colonne Projet est signalée", async () => {
+  const harness = createGristHarness({
+    MsProjectNom: { id: [1], Nom: ["Planning A"] },
+  });
+  const service = await loadService({ grist: harness.grist, fetch: harness.fetch });
+
+  const catalog = await service.fetchPlanningCatalog();
+
+  assert.equal(catalog.projectColumnMissing, true);
+  assert.deepEqual(catalog.rows, [{ rowId: 1, name: "Planning A", projectRef: null }]);
 });
 
 test("aucun nom sélectionné ne déclenche aucune lecture de MsProject", async () => {
@@ -315,9 +375,47 @@ test("le projet sélectionné est demandé par filtre REST puis vérifié strict
   ]);
 });
 
-test("un import réussi ajoute le nom après MsProject et un remplacement ne le duplique pas", async () => {
+test("lire le fichier ne lit ni n'écrit rien dans Grist", async () => {
   const harness = createGristHarness({
-    MsProjectNom: { id: [], Nom: [] },
+    MsProjectNom: { id: [], Nom: [], Projet: [] },
+    MsProject: emptyMsProjectTable(),
+  });
+  const service = await loadService({
+    grist: harness.grist,
+    fetch: harness.fetch,
+    DOMParser: createXmlParser([{ UID: "1" }, { UID: "2", Name: "Seconde tâche" }]),
+  });
+
+  const parsed = await service.readMsProjectXmlFile({
+    name: "Projet A.xml",
+    async text() { return "<Project />"; },
+  });
+
+  assert.equal(parsed.sourceFileName, "Projet A");
+  assert.deepEqual(parsed.records.map((record) => record.Numero_Unique), ["1", "2"]);
+  assert.deepEqual(parsed.records.map((record) => record.Nom), ["Projet A", "Projet A"]);
+  assert.deepEqual(harness.fetchCalls, []);
+  assert.deepEqual(harness.restCalls, []);
+  assert.deepEqual(harness.actionBatches, []);
+});
+
+test("un fichier sans tâche est refusé à la lecture", async () => {
+  const harness = createGristHarness({ MsProject: emptyMsProjectTable() });
+  const service = await loadService({
+    grist: harness.grist,
+    fetch: harness.fetch,
+    DOMParser: createXmlParser([]),
+  });
+
+  await assert.rejects(
+    service.readMsProjectXmlFile({ name: "Vide.xml", async text() { return "<Project />"; } }),
+    /Aucune tache/
+  );
+});
+
+test("un premier import écrit les tâches et le planning du projet en une seule fois", async () => {
+  const harness = createGristHarness({
+    MsProjectNom: { id: [], Nom: [], Projet: [] },
     MsProject: emptyMsProjectTable(),
   });
   const service = await loadService({
@@ -330,27 +428,38 @@ test("un import réussi ajoute le nom après MsProject et un remplacement ne le 
     async text() { return "<Project />"; },
   };
 
-  const firstResult = await service.importMsProjectXmlFile(file);
-  const firstCatalogActions = harness.actionBatches
-    .flat()
-    .filter((action) => action[1] === "MsProjectNom");
+  const result = await importFile(service, file, { projectRef: 7 });
 
-  assert.equal(firstResult.catalogNameAdded, true);
-  assert.equal(firstCatalogActions.length, 1);
-  assert.deepEqual(firstCatalogActions[0][3], { Nom: "Projet A" });
-  const flattenedFirstActions = harness.actionBatches.flat();
-  assert.ok(
-    flattenedFirstActions.findIndex((action) => action[1] === "MsProject") <
-      flattenedFirstActions.findIndex((action) => action[1] === "MsProjectNom")
-  );
+  assert.equal(harness.actionBatches.length, 1, "une seule écriture");
+  assert.deepEqual(harness.actionBatches[0].map((action) => [action[0], action[1]]), [
+    ["BulkAddRecord", "MsProject"],
+    ["AddRecord", "MsProjectNom"],
+  ]);
+  assert.deepEqual(harness.tables.MsProjectNom.Nom, ["Projet A"]);
+  assert.deepEqual(harness.tables.MsProjectNom.Projet, [7]);
+  assert.equal(result.importedCount, 1);
+  assert.equal(result.deletedCount, 0);
+});
 
-  const secondResult = await service.importMsProjectXmlFile(file);
-  const allCatalogActions = harness.actionBatches
-    .flat()
-    .filter((action) => action[1] === "MsProjectNom");
+test("réimporter le même fichier remplace ses tâches sans doubler le catalogue", async () => {
+  const harness = createGristHarness({
+    MsProjectNom: { id: [], Nom: [], Projet: [] },
+    MsProject: emptyMsProjectTable(),
+  });
+  const service = await loadService({
+    grist: harness.grist,
+    fetch: harness.fetch,
+    DOMParser: createXmlParser(),
+  });
+  const file = {
+    name: "Projet A.xml",
+    async text() { return "<Project />"; },
+  };
 
-  assert.equal(secondResult.catalogNameAdded, false);
-  assert.equal(allCatalogActions.length, 1);
+  await importFile(service, file);
+  const secondResult = await importFile(service, file);
+
+  assert.equal(secondResult.deletedCount, 1);
   assert.deepEqual(harness.tables.MsProjectNom.Nom, ["Projet A"]);
   assert.equal(harness.tables.MsProject.Nom.filter((name) => name === "Projet A").length, 1);
   assert.equal(harness.fetchCalls.some((call) => call.tableName === "MsProject"), false);
@@ -358,7 +467,7 @@ test("un import réussi ajoute le nom après MsProject et un remplacement ne le 
 
 test("un nouvel import ne lit pas toute la table quand le filtre REST ne renvoie aucune ligne", async () => {
   const harness = createGristHarness({
-    MsProjectNom: { id: [], Nom: [] },
+    MsProjectNom: { id: [], Nom: [], Projet: [] },
     MsProject: emptyMsProjectTable(),
   });
   const service = await loadService({
@@ -371,25 +480,38 @@ test("un nouvel import ne lit pas toute la table quand le filtre REST ne renvoie
     async text() { return "<Project />"; },
   };
 
-  const result = await service.importMsProjectXmlFile(file);
+  const result = await importFile(service, file);
   const msProjectFetches = harness.restCalls.filter(
     (call) => call.tableName === "MsProject"
   );
-  const importedAction = harness.actionBatches
-    .flat()
-    .find((action) => action[0] === "AddRecord" && action[1] === "MsProject");
 
   assert.equal(result.importedCount, 1);
   assert.equal(msProjectFetches.length, 1);
   assert.deepEqual(msProjectFetches[0].filter, { Nom: ["Nouveau projet"] });
-  assert.equal(importedAction[3].Nom, "Nouveau projet");
+  assert.deepEqual(harness.tables.MsProject.Nom, ["Nouveau projet"]);
   assert.deepEqual(harness.tables.MsProjectNom.Nom, ["Nouveau projet"]);
+});
+
+test("un import sans projet est refusé avant toute écriture", async () => {
+  const harness = createGristHarness({
+    MsProjectNom: { id: [], Nom: [], Projet: [] },
+    MsProject: emptyMsProjectTable(),
+  });
+  const service = await loadService({
+    grist: harness.grist,
+    fetch: harness.fetch,
+    DOMParser: createXmlParser(),
+  });
+  const file = { name: "Projet A.xml", async text() { return "<Project />"; } };
+
+  await assert.rejects(importFile(service, file, { projectRef: 0 }), /projet/i);
+  assert.deepEqual(harness.actionBatches, []);
 });
 
 // Le niveau est ce qui permet au widget de replier une section sur ses sous-tâches.
 async function importTasks(taskFields, projectNodes = []) {
   const harness = createGristHarness({
-    MsProjectNom: { id: [], Nom: [] },
+    MsProjectNom: { id: [], Nom: [], Projet: [] },
     MsProject: emptyMsProjectTable(),
   });
   const service = await loadService({
@@ -397,7 +519,7 @@ async function importTasks(taskFields, projectNodes = []) {
     fetch: harness.fetch,
     DOMParser: createXmlParser(taskFields, projectNodes),
   });
-  await service.importMsProjectXmlFile({
+  await importFile(service, {
     name: "Projet A.xml",
     async text() { return "<Project />"; },
   });
@@ -535,18 +657,18 @@ test("REST injoignable : un réimport remplace les lignes du nom sans doublon", 
     async text() { return "<Project />"; },
   };
 
-  await service.importMsProjectXmlFile(file);
-  const secondResult = await service.importMsProjectXmlFile(file);
+  await importFile(service, file);
+  const secondResult = await importFile(service, file);
 
   assert.equal(secondResult.deletedCount, 1);
   assert.equal(harness.tables.MsProject.Nom.filter((name) => name === "Projet A").length, 1);
   assert.deepEqual(harness.tables.MsProjectNom.Nom, ["Projet A"]);
 });
 
-test("un import dont l'écriture MsProject échoue ne modifie jamais MsProjectNom", async () => {
+test("une écriture refusée ne laisse rien derrière elle : ni tâches, ni planning au catalogue", async () => {
   const harness = createGristHarness(
     {
-      MsProjectNom: { id: [], Nom: [] },
+      MsProjectNom: { id: [], Nom: [], Projet: [] },
       MsProject: emptyMsProjectTable(),
     },
     { failMsProjectMutation: true }
@@ -561,14 +683,9 @@ test("un import dont l'écriture MsProject échoue ne modifie jamais MsProjectNo
     async text() { return "<Project />"; },
   };
 
-  await assert.rejects(
-    service.importMsProjectXmlFile(file),
-    /écriture MsProject refusée/
-  );
-  assert.equal(
-    harness.actionBatches.flat().filter((action) => action[1] === "MsProjectNom").length,
-    0
-  );
+  await assert.rejects(importFile(service, file), /écriture MsProject refusée/);
+  assert.equal(harness.actionBatches.length, 1, "tout part dans la même écriture, refusée en bloc");
+  assert.deepEqual(harness.tables.MsProject.id, []);
   assert.deepEqual(harness.tables.MsProjectNom.Nom, []);
 });
 
@@ -982,7 +1099,7 @@ test("import : seules les lignes dont une date change sont réécrites et compt�
     DOMParser: createXmlParser(),
   });
 
-  const result = await service.importMsProjectXmlFile(IMPORT_FILE);
+  const result = await importFile(service, IMPORT_FILE);
 
   assert.deepEqual(actionsOn(harness, "Planning_Projet"), [
     ["UpdateRecord", "Planning_Projet", 2, IMPORTED_DATES],
@@ -998,8 +1115,8 @@ test("import : un réimport sans changement de date n'écrit rien dans Planning_
     DOMParser: createXmlParser(),
   });
 
-  await service.importMsProjectXmlFile(IMPORT_FILE);
-  const second = await service.importMsProjectXmlFile(IMPORT_FILE);
+  await importFile(service, IMPORT_FILE);
+  const second = await importFile(service, IMPORT_FILE);
 
   assert.equal(actionsOn(harness, "Planning_Projet").length, 1, "une seule écriture, au premier import");
   assert.equal(second.planningSyncUpdatedCount, 0);
@@ -1016,7 +1133,7 @@ test("import : Planning_Projet est lu par filtre sur le nom du fichier XML", asy
     DOMParser: createXmlParser(),
   });
 
-  await service.importMsProjectXmlFile(IMPORT_FILE);
+  await importFile(service, IMPORT_FILE);
 
   assert.deepEqual(restCallsOn(harness, "Planning_Projet"), [
     { filter: { Nom_XML: ["Projet A"] } },
@@ -1033,7 +1150,7 @@ test("import : les données d'entrée des lignes déplacées suivent, juste apr�
     DOMParser: createXmlParser(),
   });
 
-  const result = await service.importMsProjectXmlFile(IMPORT_FILE);
+  const result = await importFile(service, IMPORT_FILE);
 
   // Début de barre : 2026-07-01 → 2026-07-27. La référence reste 2 semaines avant
   // (2026-07-13) ; reçue le 2026-07-20, elle a 7 jours de retard.
@@ -1046,6 +1163,197 @@ test("import : les données d'entrée des lignes déplacées suivent, juste apr�
   ]);
   assert.equal(result.planningSyncReferenceUpdatedCount, 1);
   assert.equal(result.planningSyncReferenceFailed, false);
+});
+
+test("import : des dates refusées dans Planning_Projet n'annulent pas l'import, l'échec est rapporté", async () => {
+  const { harness, service } = await loadSyncService({
+    planning: [importedPlanningRow()],
+    tasks: [],
+    options: { failTables: ["Planning_Projet"] },
+    DOMParser: createXmlParser(),
+  });
+
+  const result = await importFile(service, IMPORT_FILE);
+
+  assert.deepEqual(harness.tables.MsProject.Nom, ["Projet A"]);
+  assert.deepEqual(harness.tables.MsProjectNom.Nom, ["Projet A"]);
+  assert.match(result.planningSyncError, /écriture Planning_Projet refusée/);
+  assert.equal(result.planningSyncUpdatedCount, 0);
+});
+
+/* ---------- Remplacement du planning d'un projet par un nouveau fichier ---------- */
+
+// Le projet 7 a déjà le planning « PLG-330 » (deux tâches) ; le fichier importé, « PLG-331 »,
+// contient une tâche de numéro unique 1, du 2026-08-10 au 2026-08-11.
+const NEW_FILE = {
+  name: "PLG-331.xml",
+  async text() { return "<Project />"; },
+};
+const OLD_PLANNING = { rowId: 1, name: "PLG-330" };
+const oldPlanningRow = (overrides = {}) => importedPlanningRow({ Nom_XML: "PLG-330", ...overrides });
+
+async function loadReplacementService({ planning = [], options = {} } = {}) {
+  const harness = createGristHarness({
+    MsProjectNom: { id: [1, 2], Nom: ["PLG-330", "Planning d'un autre projet"], Projet: [7, 8] },
+    MsProject: toColumns([
+      msTask({ id: 10, Numero_Unique: "1", Nom: "PLG-330" }),
+      msTask({ id: 11, Numero_Unique: "99", Nom: "PLG-330" }),
+      msTask({ id: 20, Numero_Unique: "1", Nom: "Planning d'un autre projet" }),
+    ]),
+    Planning_Projet: toColumns(planning),
+    References2: toColumns([OTHER_REFERENCE]),
+  }, options);
+  const service = await loadService({
+    grist: harness.grist,
+    fetch: harness.fetch,
+    DOMParser: createXmlParser(),
+    config: SYNC_CONFIG,
+  });
+  return { harness, service };
+}
+
+const replaceOldPlanning = (service) => importFile(service, NEW_FILE, {
+  projectRef: 7,
+  replaced: [OLD_PLANNING],
+});
+
+test("remplacement : les tâches de l'ancien planning laissent la place à celles du nouveau", async () => {
+  const { harness, service } = await loadReplacementService();
+
+  const result = await replaceOldPlanning(service);
+
+  assert.deepEqual(harness.tables.MsProject.Nom, ["Planning d'un autre projet", "PLG-331"]);
+  assert.equal(result.deletedCount, 2);
+  assert.equal(result.importedCount, 1);
+  assert.deepEqual(result.replacedNames, ["PLG-330"]);
+});
+
+test("remplacement : le catalogue garde une seule ligne pour le projet, au nouveau nom", async () => {
+  const { harness, service } = await loadReplacementService();
+
+  await replaceOldPlanning(service);
+
+  assert.deepEqual(harness.tables.MsProjectNom.id, [1, 2]);
+  assert.deepEqual(harness.tables.MsProjectNom.Nom, ["PLG-331", "Planning d'un autre projet"]);
+  assert.deepEqual(harness.tables.MsProjectNom.Projet, [7, 8]);
+});
+
+test("remplacement : un document relié à l'ancien planning suit le nouveau et reprend ses dates", async () => {
+  const { harness, service } = await loadReplacementService({ planning: [oldPlanningRow()] });
+
+  const result = await replaceOldPlanning(service);
+
+  const planning = harness.tables.Planning_Projet;
+  assert.deepEqual(planning.Nom_XML, ["PLG-331"]);
+  assert.deepEqual(planning.Ligne_planning, ["1"]);
+  assert.deepEqual(planning.Demarrages_travaux, [IMPORTED_DATES.Demarrages_travaux]);
+  assert.deepEqual(planning.Diff_coffrage, [IMPORTED_DATES.Diff_coffrage]);
+  assert.deepEqual(planning.Date_limite, [IMPORTED_DATES.Date_limite]);
+  assert.equal(result.linksKeptCount, 1);
+  assert.equal(result.linksLostCount, 0);
+  assert.equal(result.planningSyncUpdatedCount, 1);
+});
+
+test("remplacement : un document dont la tâche a disparu perd son lien et garde ses dates", async () => {
+  const { harness, service } = await loadReplacementService({
+    planning: [oldPlanningRow({ Ligne_planning: "99" })],
+  });
+
+  const result = await replaceOldPlanning(service);
+
+  const planning = harness.tables.Planning_Projet;
+  assert.deepEqual(planning.Ligne_planning, [null]);
+  assert.deepEqual(planning.Nom_XML, [null]);
+  assert.deepEqual(planning.Demarrages_travaux, ["2026-08-05"]);
+  assert.deepEqual(planning.Date_limite, ["2026-07-01"]);
+  assert.equal(result.linksLostCount, 1);
+  assert.equal(result.linksKeptCount, 0);
+});
+
+test("remplacement : un document relié au planning d'un autre projet n'est pas touché", async () => {
+  const { harness, service } = await loadReplacementService({
+    planning: [oldPlanningRow({ Nom_XML: "Planning d'un autre projet" })],
+  });
+
+  await replaceOldPlanning(service);
+
+  assert.deepEqual(actionsOn(harness, "Planning_Projet"), []);
+});
+
+test("remplacement : tâches, catalogue et liens partent dans la même écriture", async () => {
+  const { harness, service } = await loadReplacementService({
+    planning: [oldPlanningRow(), oldPlanningRow({ id: 2, Ligne_planning: "99" })],
+  });
+
+  await replaceOldPlanning(service);
+
+  assert.deepEqual(harness.actionBatches[0].map((action) => [action[0], action[1]]), [
+    ["BulkRemoveRecord", "MsProject"],
+    ["BulkAddRecord", "MsProject"],
+    ["UpdateRecord", "MsProjectNom"],
+    ["BulkUpdateRecord", "Planning_Projet"],
+    ["BulkUpdateRecord", "Planning_Projet"],
+  ]);
+});
+
+test("remplacement : un refus sur les liens n'importe rien, l'ancien planning reste entier", async () => {
+  const { harness, service } = await loadReplacementService({
+    planning: [oldPlanningRow()],
+    options: { failTables: ["Planning_Projet"] },
+  });
+
+  await assert.rejects(replaceOldPlanning(service), /écriture Planning_Projet refusée/);
+
+  assert.deepEqual(harness.tables.MsProject.Nom, ["PLG-330", "PLG-330", "Planning d'un autre projet"]);
+  assert.deepEqual(harness.tables.MsProjectNom.Nom, ["PLG-330", "Planning d'un autre projet"]);
+  assert.deepEqual(harness.tables.Planning_Projet.Nom_XML, ["PLG-330"]);
+});
+
+test("remplacement : Planning_Projet n'est lu qu'une fois, par filtre sur les noms des deux plannings", async () => {
+  const { harness, service } = await loadReplacementService({ planning: [oldPlanningRow()] });
+
+  await replaceOldPlanning(service);
+
+  assert.deepEqual(restCallsOn(harness, "Planning_Projet"), [
+    { filter: { Nom_XML: ["PLG-331", "PLG-330"] } },
+  ]);
+  assert.equal(fetchCallsOn(harness, "Planning_Projet"), 0, "aucune lecture de la table entière");
+});
+
+test("aperçu : rien n'est écrit, et il compte les tâches remplacées et les liens conservés ou perdus", async () => {
+  const { harness, service } = await loadReplacementService({
+    planning: [
+      oldPlanningRow(),
+      oldPlanningRow({ id: 2, ID2: "002", Taches: "R+1", Ligne_planning: "99" }),
+    ],
+  });
+  const parsed = await service.readMsProjectXmlFile(NEW_FILE);
+
+  const preview = await service.previewPlanningImport({ parsed, replaced: [OLD_PLANNING] });
+
+  assert.equal(preview.replacedTaskCount, 2);
+  assert.deepEqual(preview.links.kept.map((link) => link.rowId), [1]);
+  assert.deepEqual(preview.links.lost, [{
+    uniqueNumber: "99",
+    rowId: 2,
+    number: "002",
+    name: "R+1",
+    zone: "Zone A",
+    typeDoc: "COFFRAGE",
+    service: "",
+  }]);
+  assert.deepEqual(harness.actionBatches, []);
+});
+
+test("aperçu d'un premier import : aucune tâche remplacée, aucun lien", async () => {
+  const { harness, service } = await loadReplacementService();
+  const parsed = await service.readMsProjectXmlFile(NEW_FILE);
+
+  const preview = await service.previewPlanningImport({ parsed, replaced: [] });
+
+  assert.equal(preview.replacedTaskCount, 0);
+  assert.deepEqual(preview.links, { kept: [], lost: [] });
+  assert.deepEqual(harness.actionBatches, []);
 });
 
 test("l'édition d'une date transmet la tâche déjà affichée, sans la faire relire", () => {

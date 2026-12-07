@@ -24,6 +24,10 @@ class FakeDataSet {
     return this.records.get(id) ?? null;
   }
 
+  getIds() {
+    return [...this.records.keys()];
+  }
+
   update(records) {
     this.log.push(`${this.name}.update ${records.map((record) => record.id).join(",")}`);
     records.forEach((record) => {
@@ -177,4 +181,125 @@ test("une fois les empreintes oubliées (planning vidé), tout est redonné", as
 
   assert.equal(changed, true);
   assert.deepEqual(log, ["lignes.update ms-1", "barres.update ms-1-task"]);
+});
+
+// --- vis-timeline et les empreintes ne racontent plus la même chose ----------------------------
+
+test("une ligne restée chez vis-timeline sans être voulue est retirée, même inconnue des empreintes", async () => {
+  const { syncRowsAndBars } = await load();
+  const { log, target } = setup();
+  syncRowsAndBars({ ...target, groups: [row(1), row(2)], items: [bar(1), bar(2)] });
+  // Ligne et barre arrivées chez vis-timeline sans passer par les empreintes.
+  target.groupsDataSet.records.set("ms-9", row(9));
+  target.itemsDataSet.records.set("ms-9-task", bar(9));
+  log.length = 0;
+
+  syncRowsAndBars({ ...target, groups: [row(1), row(2)], items: [bar(1), bar(2)] });
+
+  assert.deepEqual(log, ["barres.remove ms-9-task", "lignes.remove ms-9"]);
+});
+
+test("une ligne que les empreintes croient donnée mais que vis-timeline n'a pas est redonnée", async () => {
+  const { syncRowsAndBars } = await load();
+  const { log, target } = setup();
+  syncRowsAndBars({ ...target, groups: [row(1), row(2)], items: [bar(1), bar(2)] });
+  target.groupsDataSet.records.delete("ms-2");
+  target.itemsDataSet.records.delete("ms-2-task");
+  log.length = 0;
+
+  syncRowsAndBars({ ...target, groups: [row(1), row(2)], items: [bar(1), bar(2)] });
+
+  assert.deepEqual(log, ["lignes.update ms-2", "barres.update ms-2-task"]);
+});
+
+test("après un refus de vis-timeline en cours de route, la synchronisation suivante remet tout d'aplomb", async () => {
+  const { syncRowsAndBars } = await load();
+  const { target } = setup();
+  syncRowsAndBars({ ...target, groups: [row(1), row(2)], items: [bar(1), bar(2)] });
+
+  // La bande se déplace ; vis-timeline lève une erreur à l'arrivée des nouvelles lignes.
+  const stockUpdate = target.groupsDataSet.update.bind(target.groupsDataSet);
+  target.groupsDataSet.update = () => {
+    throw new Error("vis-timeline en panne");
+  };
+  const wanted = { groups: [row(2), row(3)], items: [bar(2), bar(3)] };
+  assert.throws(() => syncRowsAndBars({ ...target, ...wanted }), /vis-timeline en panne/);
+
+  target.groupsDataSet.update = stockUpdate;
+  syncRowsAndBars({ ...target, ...wanted });
+
+  assert.deepEqual([...target.groupsDataSet.records.keys()].sort(), ["ms-2", "ms-3"]);
+  assert.deepEqual([...target.itemsDataSet.records.keys()].sort(), ["ms-2-task", "ms-3-task"]);
+});
+
+// --- Une synchronisation à la fois ----------------------------------------------------------------
+
+test("sans autre demande en cours de route, la synchronisation ne passe qu'une fois", async () => {
+  const { createSerialSync } = await load();
+  let passes = 0;
+  const run = createSerialSync(() => {
+    passes += 1;
+    return true;
+  });
+
+  assert.equal(run(), true);
+  assert.equal(passes, 1);
+});
+
+test("une synchronisation demandée pendant qu'une autre s'applique attend, puis est rejouée avec les données du moment", async () => {
+  const { createSerialSync, syncRowsAndBars } = await load();
+  const { target } = setup();
+  // Ce que le planning veut montrer ; un nouvel affichage le remplace.
+  let wanted = { groups: [row(1, { sortIndex: 0 }), row(2, { sortIndex: 1 })], items: [bar(1), bar(2)] };
+  const run = createSerialSync(() => syncRowsAndBars({ ...target, ...wanted }));
+  run();
+
+  // La ligne 1 sort de la bande. vis-timeline la retire de la page : le champ de date qu'elle
+  // portait perd la main, la date s'enregistre, et le planning est redessiné aussitôt — avec
+  // un autre ordre des lignes — alors que la première synchronisation n'a pas fini.
+  const nested = [];
+  const stockRemove = target.groupsDataSet.remove.bind(target.groupsDataSet);
+  target.groupsDataSet.remove = (ids) => {
+    stockRemove(ids);
+    target.groupsDataSet.remove = stockRemove;
+    wanted = { groups: [row(3, { sortIndex: 0 }), row(2, { sortIndex: 1 })], items: [bar(3), bar(2)] };
+    nested.push(run());
+  };
+  wanted = { groups: [row(2, { sortIndex: 0 }), row(3, { sortIndex: 1 })], items: [bar(2), bar(3)] };
+  const changed = run();
+
+  assert.equal(changed, true);
+  // La demande arrivée en cours de route n'a rien appliqué elle-même.
+  assert.deepEqual(nested, [false]);
+  // vis-timeline a le dernier état voulu, pas celui de la synchronisation interrompue.
+  assert.equal(target.groupsDataSet.get("ms-3").sortIndex, 0);
+  assert.equal(target.groupsDataSet.get("ms-2").sortIndex, 1);
+  assert.deepEqual([...target.groupsDataSet.records.keys()].sort(), ["ms-2", "ms-3"]);
+});
+
+test("une erreur ne bloque pas les synchronisations suivantes", async () => {
+  const { createSerialSync } = await load();
+  let fail = true;
+  const run = createSerialSync(() => {
+    if (fail) throw new Error("panne");
+    return true;
+  });
+
+  assert.throws(() => run(), /panne/);
+  fail = false;
+  assert.equal(run(), true);
+});
+
+test("des demandes qui se relancent sans fin s'arrêtent", async () => {
+  const { createSerialSync } = await load();
+  let passes = 0;
+  const run = createSerialSync(() => {
+    passes += 1;
+    run();
+    return true;
+  });
+
+  run();
+
+  assert.ok(passes > 1 && passes <= 10, `${passes} passes`);
 });

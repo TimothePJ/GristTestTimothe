@@ -6,6 +6,13 @@
   <title>MS Project</title>
 
   <script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
+  <!-- Droits par projet : le module commun, en mode « contexte seul » (il dit à quels projets
+       l'utilisateur a droit, sans toucher aux lectures ni aux écritures de ce widget). -->
+  <script>
+    window.GristServiceContextConfig = Object.freeze({ mode: "context-only" });
+  </script>
+  <script src="../shared/service-context-core.js?v=20261013-global1"></script>
+  <script src="../shared/grist-service-context.js?v=20261013-global1"></script>
   <script src="https://unpkg.com/vis-timeline/standalone/umd/vis-timeline-graph2d.min.js"></script>
   <link
     rel="stylesheet"
@@ -15,6 +22,7 @@
   <link rel="stylesheet" href="./assets/css/variables.css" />
   <link rel="stylesheet" href="./assets/css/styles.css" />
   <link rel="stylesheet" href="./assets/css/timeline.css" />
+  <link rel="stylesheet" href="./assets/css/importDialog.css" />
 
   <script type="module" src="./assets/js/main.js" defer></script>
 </head>
@@ -35,9 +43,9 @@
     </div>
 
     <div class="filters">
-      <label for="projectDropdown" class="toolbar-label">Nom :</label>
+      <label for="projectDropdown" class="toolbar-label">Projet :</label>
       <select id="projectDropdown" disabled>
-        <option value="">Choisir un nom</option>
+        <option value="">Choisir un projet</option>
       </select>
     </div>
 

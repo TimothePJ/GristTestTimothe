@@ -103,3 +103,25 @@ test("une valeur enregistrée illisible revient à tout déplié", async () => {
     assert.deepEqual(store.getCollapsedIds("Planning A"), [], stored);
   }
 });
+
+test("les sections repliées d'un planning suivent celui qui le remplace", async () => {
+  const storage = memoryStorage();
+  const store = await createStore(storage);
+  store.toggle("PLG-330", 12);
+
+  store.copy("PLG-330", "PLG-331");
+
+  assert.deepEqual(store.getCollapsedIds("PLG-331"), ["12"]);
+  // Gardé dans le navigateur : retrouvé à la prochaine ouverture.
+  const reopened = await createStore(storage);
+  assert.deepEqual(reopened.getCollapsedIds("PLG-331"), ["12"]);
+});
+
+test("un planning réimporté sous le même nom garde ses sections repliées", async () => {
+  const store = await createStore(memoryStorage());
+  store.toggle("PLG-330", 12);
+
+  store.copy("PLG-330", "PLG-330");
+
+  assert.deepEqual(store.getCollapsedIds("PLG-330"), ["12"]);
+});

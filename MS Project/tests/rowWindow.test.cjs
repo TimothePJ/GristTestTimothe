@@ -95,6 +95,15 @@ test("un petit planning est donné en entier", async () => {
   assert.deepEqual(band, { first: 0, last: 119 });
 });
 
+test("un petit planning déjà donné en entier garde sa bande telle quelle", async () => {
+  const { planRowBand } = await load();
+  const current = { first: 0, last: 119 };
+  // Le même objet : c'est à cela que le défilement reconnaît qu'il n'y a rien à refaire.
+  const band = planRowBand({ visible: { first: 40, last: 69 }, rowCount: 120, current });
+
+  assert.equal(band, current);
+});
+
 test("un gros planning ne donne que les lignes visibles et une marge d'un écran", async () => {
   const { planRowBand } = await load();
   // 30 lignes visibles : 30 de marge de chaque côté.

@@ -1,21 +1,38 @@
 import { APP_CONFIG } from "./config.js";
 import {
   initGrist,
-  buildProjectOptions,
+  fetchPlanningCatalog,
   fetchMsProjectRows,
   isMsProjectEnabled,
   getMsProjectSetupMessage,
   updateMsProjectDate,
   syncPlanningDemarrageFromMsProjectStart,
-  importMsProjectXmlFile,
+  readMsProjectXmlFile,
+  previewPlanningImport,
+  importMsProjectPlanning,
   getMsProjectServiceDiagnostics,
   fetchPlanningLinks,
 } from "./services/gristService.js";
 import { buildTimelineDataFromMsProjectRows } from "./services/msProjectService.js";
 import { indexPlanningLinks, isPlanningLinksSignalFor } from "./services/planningLinks.js";
+import {
+  buildCatalog,
+  buildPlanningOptions,
+  describeNoPlanningSelected,
+  followPlanning,
+  guessProjectFromFileName,
+  planReplacement,
+} from "./services/planningCatalog.js";
+import { describeImportResult } from "./services/importPlan.js";
+import {
+  readProjectAccess,
+  watchProjectAccess,
+  watchPlanningCatalog,
+} from "./services/projectAccess.js";
 import { createOutlineStateStore } from "./outlineState.js";
 import { state, setState } from "./state.js";
 import { initProjectSelector, updateProjectSelector } from "./ui/selectors.js";
+import { openImportDialog } from "./ui/importDialog.js";
 import {
   renderMsProjectTimeline,
   clearMsProjectTimeline,
@@ -38,6 +55,12 @@ let cachedMsProjectRows = null;
 let cachedPlanningLinks = new Map();
 let planningLinksReadSequence = 0;
 let lastRenderedProject = "";
+// Projets auxquels l'utilisateur a droit (module commun) : { projects, isAdmin, error }.
+let projectAccess = { projects: [], isAdmin: false, error: "" };
+// Catalogue des plannings, chacun avec son projet, et ce que la liste en propose.
+let planningEntries = [];
+let planningOptionCount = 0;
+let projectColumnMissing = false;
 
 const MS_PROJECT_PERF_DEBUG =
   typeof window !== "undefined" &&
@@ -116,34 +139,7 @@ function ensureImportFileInput() {
 
     importInProgress = true;
     try {
-      setMsProjectStatus(`Import XML en cours : ${selectedFile.name}`);
-      const result = await importMsProjectXmlFile(selectedFile);
-      const projectOptions = await buildProjectOptions();
-      setState({ selectedProject: result.sourceFileName || "" });
-      const selectedProject = updateProjectSelector(
-        projectOptions,
-        state.selectedProject
-      );
-      if (selectedProject !== state.selectedProject) {
-        setState({ selectedProject });
-      }
-      await refreshMsProject();
-
-      const planningSyncSuffix = result.planningSyncSkipped
-        ? ""
-        : result.planningSyncUpdatedCount > 0
-          ? `, ${result.planningSyncUpdatedCount} ligne(s) Planning_Projet synchronisee(s)`
-          : result.planningSyncMatchedCount > 0
-            ? ", aucune date Planning_Projet modifiee"
-            : ", aucune liaison Planning_Projet trouvee";
-      const referenceSyncSuffix = describeReferenceSync(
-        result.planningSyncReferenceUpdatedCount,
-        result.planningSyncReferenceFailed
-      );
-
-      setMsProjectStatus(
-        `Import termine (${result.sourceFileName}) : ${result.deletedCount || 0} ancienne(s) ligne(s) supprimee(s), ${result.importedCount} ligne(s) ajoutee(s)${planningSyncSuffix}${referenceSyncSuffix}.`
-      );
+      await importPlanningFile(selectedFile);
     } catch (error) {
       console.error("Erreur import XML MS Project :", error);
       setMsProjectStatus(`Erreur import XML : ${error.message}`);
@@ -156,6 +152,113 @@ function ensureImportFileInput() {
   document.body.appendChild(inputEl);
   importFileInputEl = inputEl;
   return importFileInputEl;
+}
+
+// Plannings que la liste propose : ceux des projets auxquels l'utilisateur a droit (un
+// planning sans projet n'est montré qu'aux administrateurs).
+async function loadPlanningOptions({ forceRefresh = false } = {}) {
+  const catalog = await fetchPlanningCatalog({ forceRefresh });
+  planningEntries = buildCatalog(catalog.rows, projectAccess.projects);
+  projectColumnMissing = catalog.projectColumnMissing;
+  const options = buildPlanningOptions(planningEntries, { isAdmin: projectAccess.isAdmin });
+  planningOptionCount = options.length;
+  return options;
+}
+
+// Refait la liste et garde le planning affiché s'il y figure encore. S'il vient d'être
+// remplacé (import fait depuis un autre poste), l'écran passe au nouveau planning du même
+// projet ; sinon l'affichage revient à vide (droits retirés, planning supprimé). Le planning
+// affiché est lu après la lecture du catalogue : il a pu changer entre-temps (fin d'un import).
+async function reloadPlanningSelector({ forceRefresh = false } = {}) {
+  const previousEntries = planningEntries;
+  const options = await loadPlanningOptions({ forceRefresh });
+  const previousName = state.selectedProject;
+  const selectedProject = updateProjectSelector(
+    options,
+    followPlanning(state.selectedProject, previousEntries, planningEntries)
+  );
+  if (selectedProject === previousName) return;
+
+  // Les sections repliées suivent le planning, comme après un import fait ici.
+  if (previousName && selectedProject) outlineState.copy(previousName, selectedProject);
+  setState({ selectedProject });
+  await refreshMsProject();
+}
+
+function describeEmptySelection() {
+  return describeNoPlanningSelected({
+    optionCount: planningOptionCount,
+    accessError: projectAccess.error,
+    projectColumnMissing,
+  });
+}
+
+// Projet proposé d'office dans la fenêtre : celui dont le numéro ouvre le nom du fichier,
+// sinon celui du planning affiché, sinon le seul projet de l'utilisateur.
+function suggestImportProject(parsed) {
+  return (
+    guessProjectFromFileName(parsed.sourceFileName, projectAccess.projects) ||
+    planningEntries.find((entry) => entry.name === state.selectedProject)?.project ||
+    (projectAccess.projects.length === 1 ? projectAccess.projects[0] : null)
+  );
+}
+
+// Import d'un fichier XML : il est lu sans rien écrire, la fenêtre demande son projet et
+// montre ce qu'il remplace, puis tout part en une seule écriture.
+async function importPlanningFile(selectedFile) {
+  setMsProjectStatus(`Lecture du fichier : ${selectedFile.name}`);
+  const parsed = await readMsProjectXmlFile(selectedFile);
+
+  const catalog = await fetchPlanningCatalog({ forceRefresh: true });
+  if (catalog.projectColumnMissing) {
+    projectColumnMissing = true;
+    setMsProjectStatus(describeEmptySelection());
+    return;
+  }
+  if (!projectAccess.projects.length) {
+    setMsProjectStatus(
+      projectAccess.error || "Import impossible : tu n'es rattaché à aucun projet."
+    );
+    return;
+  }
+  const entries = buildCatalog(catalog.rows, projectAccess.projects);
+
+  setMsProjectStatus(`Import de ${parsed.sourceFileName} : choisis son projet.`);
+  const result = await openImportDialog({
+    fileName: parsed.sourceFileName,
+    taskCount: parsed.records.length,
+    projects: projectAccess.projects,
+    defaultProject: suggestImportProject(parsed),
+    loadPreview: async (project) => {
+      const plan = planReplacement(entries, { project, fileName: parsed.sourceFileName });
+      if (plan.conflict) return { conflict: plan.conflict, replaced: [] };
+      const details = await previewPlanningImport({ parsed, replaced: plan.replaced });
+      return { replaced: plan.replaced, ...details };
+    },
+    confirmImport: (project, preview) => importMsProjectPlanning({
+      parsed,
+      projectRef: project.id,
+      replaced: preview.replaced,
+    }),
+  });
+
+  if (!result) {
+    setMsProjectStatus(
+      state.selectedProject
+        ? describeDisplayedTasks(cachedMsProjectRows?.length || 0, state.selectedProject)
+        : describeEmptySelection()
+    );
+    return;
+  }
+
+  // Les tâches gardent leurs numéros uniques d'un indice à l'autre : les sections repliées
+  // de l'ancien planning le restent sous le nouveau nom.
+  result.replacedNames.forEach((name) => outlineState.copy(name, result.sourceFileName));
+
+  const options = await loadPlanningOptions({ forceRefresh: true });
+  setState({ selectedProject: updateProjectSelector(options, result.sourceFileName) });
+  await refreshMsProject();
+  setMsProjectStatus(describeImportResult({ ...result, projectName: result.project?.name }));
 }
 
 function openImportFileDialog() {
@@ -364,7 +467,7 @@ async function refreshMsProject() {
       cachedMsProjectRows = [];
       cachedPlanningLinks = new Map();
       clearMsProjectTimeline();
-      setMsProjectStatus("Selectionne un nom pour charger ses taches.");
+      setMsProjectStatus(describeEmptySelection());
       return;
     }
 
@@ -481,6 +584,31 @@ function bindPlanningLinksSignal() {
   });
 }
 
+// Les droits ont changé (affectation à un projet, rôle d'administrateur) : la liste est
+// refaite, et un planning auquel l'utilisateur n'a plus droit quitte l'écran.
+async function handleProjectAccessChange(access) {
+  projectAccess = access;
+  try {
+    await reloadPlanningSelector();
+    if (!state.selectedProject) setMsProjectStatus(describeEmptySelection());
+  } catch (error) {
+    console.error("Liste des plannings non actualisée :", error);
+  }
+}
+
+// Le catalogue a changé (« Projet » rempli dans Grist, planning importé depuis un autre
+// poste) : la liste est refaite, le planning affiché reste s'il y figure encore.
+async function handlePlanningCatalogChange() {
+  // L'import refait lui-même la liste à la fin de son écriture.
+  if (importInProgress) return;
+  try {
+    await reloadPlanningSelector({ forceRefresh: true });
+    if (!state.selectedProject) setMsProjectStatus(describeEmptySelection());
+  } catch (error) {
+    console.error("Liste des plannings non actualisée :", error);
+  }
+}
+
 async function handleProjectChange(currentState) {
   console.log("Projet selectionne :", currentState.selectedProject || "(aucun)");
   await refreshMsProject();
@@ -514,9 +642,21 @@ async function bootstrap() {
 
     setState({ selectedProject: "" });
 
-    const projectOptions = await buildProjectOptions();
+    // La liste ne propose que les plannings des projets de l'utilisateur : elle attend ses
+    // droits et le catalogue, lus en même temps. Un catalogue illisible est relu juste après,
+    // là où son erreur est traitée.
+    const [access] = await Promise.all([
+      readProjectAccess(),
+      fetchPlanningCatalog().catch(() => null),
+    ]);
+    projectAccess = access;
+    const projectOptions = await loadPlanningOptions();
     initProjectSelector(projectOptions, {
       onChange: handleProjectChange,
+    });
+    watchProjectAccess(handleProjectAccessChange, { initial: projectAccess });
+    watchPlanningCatalog(handlePlanningCatalogChange, {
+      tableName: APP_CONFIG.grist.msProjectNamesTable.sourceTable,
     });
 
     await refreshMsProject();

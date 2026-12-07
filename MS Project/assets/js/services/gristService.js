@@ -11,6 +11,7 @@ import {
   getPlanningSegmentStartDate,
   planReferenceDeadlineActions,
 } from "../../../../gestion-depenses2/assets/js/utils/planningReferenceDeadlines.js";
+import { buildImportActions, planLinkTransfer } from "./importPlan.js";
 
 const REFERENCES_TABLE_NAME = "References2";
 const REFERENCE_DATA_CHANGE_STORAGE_KEY = "grist.references-data-change";
@@ -29,7 +30,8 @@ const _msProjectServiceDiagnostics = {
   actionDurationMs: 0,
 };
 
-let _cachedProjectNames = null;
+// Catalogue des plannings (table MsProjectNom) : { rows, projectColumnMissing }.
+let _cachedCatalog = null;
 let _readOnlyAccessTokenEntry = null;
 let _readOnlyAccessTokenPromise = null;
 let _restUnavailable = false;
@@ -271,7 +273,7 @@ async function fetchAllReferenceRows() {
 function invalidateMsProjectCaches({ catalog = false } = {}) {
   if (!catalog) return;
 
-  _cachedProjectNames = null;
+  _cachedCatalog = null;
 }
 
 function isIsoDate(value) {
@@ -574,6 +576,24 @@ async function applyUserActionsInBatches(actions, batchSize = 200) {
     _msProjectServiceDiagnostics.actionCount += batch.length;
     const actionsStartedAt = performance.now();
     await grist.docApi.applyUserActions(batch);
+    _msProjectServiceDiagnostics.actionDurationMs += performance.now() - actionsStartedAt;
+  }
+}
+
+// Une seule écriture pour toute la liste : Grist l'applique en entier ou la refuse en entier.
+async function applyUserActionsAtOnce(actions) {
+  if (!Array.isArray(actions) || !actions.length) return;
+  const grist = getGrist();
+  if (!grist.docApi || typeof grist.docApi.applyUserActions !== "function") {
+    throw new Error("grist.docApi.applyUserActions(...) indisponible.");
+  }
+
+  _msProjectServiceDiagnostics.actionBatchCount += 1;
+  _msProjectServiceDiagnostics.actionCount += actions.length;
+  const actionsStartedAt = performance.now();
+  try {
+    await grist.docApi.applyUserActions(actions);
+  } finally {
     _msProjectServiceDiagnostics.actionDurationMs += performance.now() - actionsStartedAt;
   }
 }
@@ -891,43 +911,26 @@ async function applyPlanningDateSync(planningTable, syncColumns, linkedRows) {
   };
 }
 
-async function syncPlanningDemarragesFromImportedMsProjectRows(
-  importedRecords,
-  sourceFileName
-) {
-  const msTable = APP_CONFIG.grist.msProjectTable;
-  const planningTable = APP_CONFIG.grist.planningSyncTable;
+const NO_PLANNING_SYNC = Object.freeze({
+  updatedCount: 0,
+  matchedCount: 0,
+  invalidStartCount: 0,
+  referenceUpdatedCount: 0,
+  referenceFailed: false,
+});
 
-  if (!planningTable?.enabled) {
-    return {
-      updatedCount: 0,
-      matchedCount: 0,
-      skipped: true,
-      invalidStartCount: 0,
-      referenceUpdatedCount: 0,
-      referenceFailed: false,
-    };
-  }
-  if (!planningTable?.sourceTable) {
-    throw new Error("Configuration table Planning_Projet manquante.");
-  }
+// Après un import : les documents de Planning_Projet restés liés au planning (`keptRows`,
+// déjà lus pour faire suivre leurs liens) reprennent les dates de leur tâche.
+async function syncKeptPlanningLinks(importedRecords, planningTable, syncColumns, keptRows) {
+  if (!keptRows.length) return { ...NO_PLANNING_SYNC };
 
-  const uniqueNumberCol = msTable.columns?.uniqueNumber;
-  const startCol = msTable.columns?.start;
-  const endCol = msTable.columns?.end;
+  const msColumns = APP_CONFIG.grist.msProjectTable.columns || {};
+  const uniqueNumberCol = msColumns.uniqueNumber;
+  const startCol = msColumns.start;
+  const endCol = msColumns.end;
   if (!uniqueNumberCol || !startCol || !endCol) {
     throw new Error("Mapping MS Project incomplet pour la synchronisation Planning_Projet.");
   }
-
-  // Seules les lignes liées à ce fichier XML sont concernées : inutile de lire la table
-  // entière, tous projets confondus.
-  const xmlName = toText(sourceFileName);
-  const nomXmlColumn = toText(planningTable.columns?.nomXml);
-  const planningRows = await fetchRowsFilteredOrFull(
-    planningTable.sourceTable,
-    nomXmlColumn && xmlName ? { [nomXmlColumn]: [xmlName] } : null
-  );
-  const syncColumns = resolvePlanningDemarrageSyncColumns(planningRows, planningTable);
   if (!syncColumns.lineCol || !syncColumns.demarrageCol) {
     throw new Error("Colonnes Planning_Projet introuvables pour la synchronisation.");
   }
@@ -937,20 +940,15 @@ async function syncPlanningDemarragesFromImportedMsProjectRows(
     uniqueNumberCol
   );
   const linkedRows = [];
-  let matchedCount = 0;
   let invalidStartCount = 0;
 
-  for (const row of planningRows) {
+  for (const row of keptRows) {
     const msRow = findMsProjectRowForPlanningLine(
       msRowsByUniqueNumber,
       row?.[syncColumns.lineCol]
     );
     if (!msRow) continue;
-    if (syncColumns.nomXmlCol && xmlName && toText(row?.[syncColumns.nomXmlCol]) !== xmlName) {
-      continue;
-    }
 
-    matchedCount += 1;
     const startIso = toText(msRow?.[startCol]);
     if (!isIsoDate(startIso)) {
       invalidStartCount += 1;
@@ -967,15 +965,16 @@ async function syncPlanningDemarragesFromImportedMsProjectRows(
   );
   return {
     updatedCount,
-    matchedCount,
-    skipped: false,
+    matchedCount: keptRows.length,
     invalidStartCount,
     referenceUpdatedCount,
     referenceFailed,
   };
 }
 
-export async function importMsProjectXmlFile(file) {
+// Lit un fichier XML MS Project sans rien lire ni écrire dans Grist : ses tâches, telles
+// qu'elles seront écrites dans MsProject, sous le nom du fichier.
+export async function readMsProjectXmlFile(file) {
   const table = APP_CONFIG.grist.msProjectTable;
   if (!table?.sourceTable) {
     throw new Error("Nom de table MS Project manquant dans la configuration.");
@@ -1068,89 +1067,215 @@ export async function importMsProjectXmlFile(file) {
     throw new Error("Aucune tache exploitable trouvee (UID/Name manquants).");
   }
 
-  const existingRows = await fetchRowsRestFirst(table.sourceTable, {
-    [sourceNameCol]: [sourceFileName],
+  return {
+    sourceFileName,
+    records: importedRecords,
+    extractedTaskCount: taskNodes.length,
+  };
+}
+
+function toRowId(value) {
+  const rowId = Number(value);
+  return Number.isInteger(rowId) && rowId > 0 ? rowId : null;
+}
+
+// Éléments de Planning_Projet reliés à une tâche, tels que la colonne « Planning » et la
+// fenêtre d'import les montrent.
+function toPlanningLinks(rows, planningTable) {
+  const columns = planningTable.columns || {};
+  const idCol = columns.id || "id";
+  const lineCol = resolveColumn(rows, columns.linePlanning, planningTable.linePlanningCandidates || []);
+  const numberCol = resolveColumn(rows, columns.number || "ID2", ["ID2"]);
+  const nameCol = resolveColumn(rows, columns.taskName || "Taches", ["Taches", "Tache"]);
+  const zoneCol = resolveColumn(rows, columns.zone || "Zone", ["Zone"]);
+  const typeDocCol = resolveColumn(rows, columns.typeDoc || "Type_doc", ["Type_doc", "TypeDoc"]);
+  const serviceCol = resolveColumn(rows, columns.service || SERVICE_COLUMN, [SERVICE_COLUMN]);
+  if (!lineCol) return [];
+
+  return rows
+    .filter((row) => toText(row?.[lineCol]))
+    .map((row) => ({
+      uniqueNumber: row[lineCol],
+      rowId: row[idCol],
+      number: numberCol ? toText(row[numberCol]) : "",
+      name: nameCol ? toText(row[nameCol]) : "",
+      zone: zoneCol ? toText(row[zoneCol]) : "",
+      typeDoc: typeDocCol ? toText(row[typeDocCol]) : "",
+      service: serviceCol ? toText(row[serviceCol]) : "",
+    }));
+}
+
+// Ce qu'un import trouve en place : les tâches des plannings que le nouveau remplace (et
+// celles qui portent déjà son nom), et les documents de Planning_Projet reliés à ces plannings.
+async function readReplacementState(parsed, replaced = []) {
+  const table = APP_CONFIG.grist.msProjectTable;
+  if (!table?.sourceTable) {
+    throw new Error("Nom de table MS Project manquant dans la configuration.");
+  }
+  const newName = toText(parsed?.sourceFileName);
+  if (!newName || !Array.isArray(parsed?.records) || !parsed.records.length) {
+    throw new Error("Aucune tache a importer : relis le fichier XML.");
+  }
+
+  const columns = table.columns || {};
+  const sourceNameCol = columns.sourceName || "Nom";
+  const replacedNames = [...new Set(
+    (Array.isArray(replaced) ? replaced : []).map((planning) => toText(planning?.name)).filter(Boolean)
+  )];
+  const names = [...new Set([newName, ...replacedNames])];
+
+  const readRows = await fetchRowsRestFirst(table.sourceTable, { [sourceNameCol]: names });
+  const resolvedSourceNameCol = resolveColumn(
+    readRows,
+    sourceNameCol,
+    table.sourceNameCandidates || ["Nom"]
+  );
+  const existingRows = readRows.filter(
+    (row) => resolvedSourceNameCol && names.includes(row?.[resolvedSourceNameCol])
+  );
+
+  const state = {
+    newName,
+    replacedNames,
+    existingRows,
+    planningTable: null,
+    syncColumns: null,
+    linkPlan: { kept: [], lost: [], renamed: [] },
+  };
+
+  const planningTable = APP_CONFIG.grist.planningSyncTable;
+  if (!planningTable?.enabled) return state;
+  if (!planningTable?.sourceTable) {
+    throw new Error("Configuration table Planning_Projet manquante.");
+  }
+
+  // Seules les lignes liées à ces plannings sont concernées : inutile de lire la table
+  // entière, tous projets confondus.
+  const nomXmlColumn = toText(planningTable.columns?.nomXml);
+  const planningRows = await fetchRowsFilteredOrFull(
+    planningTable.sourceTable,
+    nomXmlColumn ? { [nomXmlColumn]: names } : null
+  );
+  const syncColumns = resolvePlanningDemarrageSyncColumns(planningRows, planningTable);
+
+  state.planningTable = planningTable;
+  state.syncColumns = syncColumns;
+  state.linkPlan = planLinkTransfer(planningRows, {
+    lineColumn: syncColumns.lineCol,
+    xmlColumn: syncColumns.nomXmlCol,
+    uniqueNumbers: parsed.records.map((record) => record?.[columns.uniqueNumber]),
+    replacedNames,
+    newName,
   });
-  const columnNames = existingRows.length
-    ? Object.keys(existingRows[0])
+  return state;
+}
+
+// Aperçu d'un import, sans rien écrire : combien de tâches sont remplacées, et ce que
+// deviennent les documents de Planning Projet reliés. `replaced` : plannings du catalogue
+// que le nouveau remplace ({ rowId, name }).
+export async function previewPlanningImport({ parsed, replaced = [] } = {}) {
+  const state = await readReplacementState(parsed, replaced);
+  const describe = (rows) => (state.planningTable ? toPlanningLinks(rows, state.planningTable) : []);
+
+  return {
+    replacedTaskCount: state.existingRows.length,
+    links: {
+      kept: describe(state.linkPlan.kept),
+      lost: describe(state.linkPlan.lost),
+    },
+  };
+}
+
+// Écrit le planning lu par readMsProjectXmlFile pour un projet. Un projet a un seul
+// planning : celui-ci prend la place de `replaced` au catalogue, les documents de
+// Planning_Projet reliés le suivent, et tout part dans une seule écriture.
+// `projectRef` : référence du projet dans Projets2, écrite dans MsProjectNom.Projet.
+export async function importMsProjectPlanning({ parsed, projectRef, replaced = [] } = {}) {
+  const table = APP_CONFIG.grist.msProjectTable;
+  const namesTable = APP_CONFIG.grist.msProjectNamesTable;
+  const nameColumn = namesTable?.columns?.name;
+  if (!namesTable?.sourceTable || !nameColumn) {
+    throw new Error("Configuration de la table des noms MS Project incomplete.");
+  }
+  if (projectRef == null || projectRef === "" || projectRef === 0) {
+    throw new Error("Choisis le projet auquel rattacher ce planning.");
+  }
+
+  const state = await readReplacementState(parsed, replaced);
+  const columns = table.columns || {};
+  const idCol = columns.id || "id";
+
+  const columnNames = state.existingRows.length
+    ? Object.keys(state.existingRows[0])
     : [...new Set(Object.values(columns).map(toText).filter(Boolean))];
   const hasKnownColumns = columnNames.length > 0;
   const canUseColumn = (columnName) => {
     if (!columnName) return false;
     return !hasKnownColumns || columnNames.includes(columnName);
   };
-
-  const resolvedSourceNameCol = resolveColumn(
-    existingRows,
-    sourceNameCol,
-    table.sourceNameCandidates || ["Nom"]
-  );
-  const idCol = columns.id || "id";
-  const rowIdsToDelete = existingRows
-    .filter((row) => resolvedSourceNameCol && row?.[resolvedSourceNameCol] === sourceFileName)
-    .map((row) => Number(row?.[idCol]))
-    .filter((rowId) => Number.isInteger(rowId) && rowId > 0);
-
-  const actions = [];
-  let addedCount = 0;
-  for (const rowId of rowIdsToDelete) {
-    actions.push(["RemoveRecord", table.sourceTable, rowId]);
-  }
-
-  for (const rawRecord of importedRecords) {
-    const record = {};
-    for (const [column, value] of Object.entries(rawRecord)) {
-      if (canUseColumn(column)) {
-        record[column] = value;
-      }
-    }
-
-    if (!Object.keys(record).length) continue;
-
-    actions.push(["AddRecord", table.sourceTable, null, record]);
-    addedCount += 1;
-  }
-
-  if (addedCount !== importedRecords.length) {
+  const records = parsed.records.map((rawRecord) => Object.fromEntries(
+    Object.entries(rawRecord).filter(([column]) => canUseColumn(column))
+  ));
+  if (records.some((record) => !Object.keys(record).length)) {
     throw new Error(
       "Le schema MsProject ne permet pas d'importer toutes les taches ; aucune ecriture n'a ete lancee."
     );
   }
 
-  await applyUserActionsInBatches(actions);
-  invalidateMsProjectCaches();
+  const removedTaskIds = state.existingRows.map((row) => toRowId(row?.[idCol])).filter(Boolean);
+  const planningIdCol = state.syncColumns?.idCol || "id";
+  const actions = buildImportActions({
+    msTable: table.sourceTable,
+    namesTable: namesTable.sourceTable,
+    planningTable: state.planningTable?.sourceTable,
+    nameColumn,
+    projectColumn: namesTable.columns?.project || "Projet",
+    lineColumn: state.syncColumns?.lineCol,
+    xmlColumn: state.syncColumns?.nomXmlCol,
+    records,
+    newName: state.newName,
+    projectRef,
+    removedTaskIds,
+    replacedCatalogRowIds: (Array.isArray(replaced) ? replaced : []).map((planning) => planning?.rowId),
+    renamedLinkRowIds: state.linkPlan.renamed.map((row) => row?.[planningIdCol]),
+    lostLinkRowIds: state.linkPlan.lost.map((row) => row?.[planningIdCol]),
+  });
 
-  let catalogNameAdded = false;
-  try {
-    catalogNameAdded = await ensureProjectNameInCatalog(sourceFileName);
-  } catch (error) {
-    const catalogTableName = APP_CONFIG.grist.msProjectNamesTable?.sourceTable || "catalogue MS Project";
-    throw new Error(
-      `Les donnees MS Project ont ete importees, mais la synchronisation de ${catalogTableName} a echoue : ${error.message}`,
-      { cause: error }
-    );
+  await applyUserActionsAtOnce(actions);
+  invalidateMsProjectCaches({ catalog: true });
+
+  // Le planning est en place. Les dates des documents reliés partent ensuite : un refus à
+  // ce stade ne défait pas l'import, il est rapporté.
+  let planningSync = { ...NO_PLANNING_SYNC };
+  let planningSyncError = "";
+  if (state.planningTable) {
+    try {
+      planningSync = await syncKeptPlanningLinks(
+        parsed.records,
+        state.planningTable,
+        state.syncColumns,
+        state.linkPlan.kept
+      );
+    } catch (error) {
+      planningSyncError = String(error?.message || error);
+      console.warn("Planning importé, mais dates de Planning_Projet non recalées.", error);
+    }
   }
 
-  const planningSyncResult = await syncPlanningDemarragesFromImportedMsProjectRows(
-    importedRecords,
-    sourceFileName
-  );
-
   return {
-    extractedTaskCount: taskNodes.length,
-    processedCount: importedRecords.length,
-    importedCount: addedCount,
-    addedCount,
-    deletedCount: rowIdsToDelete.length,
-    updatedCount: 0,
-    planningSyncUpdatedCount: planningSyncResult.updatedCount,
-    planningSyncMatchedCount: planningSyncResult.matchedCount,
-    planningSyncSkipped: planningSyncResult.skipped,
-    planningSyncInvalidStartCount: planningSyncResult.invalidStartCount,
-    planningSyncReferenceUpdatedCount: planningSyncResult.referenceUpdatedCount,
-    planningSyncReferenceFailed: planningSyncResult.referenceFailed,
-    catalogNameAdded,
-    sourceFileName,
+    sourceFileName: state.newName,
+    replacedNames: state.replacedNames,
+    importedCount: records.length,
+    deletedCount: removedTaskIds.length,
+    linksKeptCount: state.linkPlan.kept.length,
+    linksLostCount: state.linkPlan.lost.length,
+    planningSyncSkipped: !state.planningTable,
+    planningSyncUpdatedCount: planningSync.updatedCount,
+    planningSyncMatchedCount: planningSync.matchedCount,
+    planningSyncInvalidStartCount: planningSync.invalidStartCount,
+    planningSyncReferenceUpdatedCount: planningSync.referenceUpdatedCount,
+    planningSyncReferenceFailed: planningSync.referenceFailed,
+    planningSyncError,
   };
 }
 
@@ -1317,56 +1442,37 @@ export function getMsProjectSetupMessage() {
   return `Base MS Project creee. Active APP_CONFIG.grist.msProjectTable.enabled puis ajuste le mapping de la table ${sourceTable}.`;
 }
 
-function normalizeProjectNames(rows, nameColumn) {
-  return [...new Set(
-    rows
-      .map((row) => toText(row?.[nameColumn]))
-      .filter(Boolean)
-  )].sort((left, right) => left.localeCompare(right, "fr"));
-}
-
-export async function buildProjectOptions({ forceRefresh = false } = {}) {
+// Catalogue des plannings importés : une ligne par planning, avec le projet auquel il
+// appartient (colonne Projet, référence vers Projets2). La table est petite, elle est lue en
+// entier ; c'est le widget qui ne montre à chacun que les plannings de ses projets.
+// `projectColumnMissing` : la colonne Projet n'existe pas encore dans la table.
+export async function fetchPlanningCatalog({ forceRefresh = false } = {}) {
   const table = APP_CONFIG.grist.msProjectNamesTable;
   const tableName = table?.sourceTable;
   const nameColumn = table?.columns?.name;
+  const projectColumn = table?.columns?.project || "Projet";
   if (!tableName || !nameColumn) {
     throw new Error("Configuration de la table des noms MS Project incomplete.");
   }
 
-  if (!forceRefresh && Array.isArray(_cachedProjectNames)) {
-    console.info(`[GristData][CACHE] ${tableName}`, {
-      valeurs: _cachedProjectNames.length,
-    });
-    return [..._cachedProjectNames];
+  if (forceRefresh || !_cachedCatalog) {
+    const rows = await fetchTableRows(tableName);
+    _cachedCatalog = {
+      rows: rows
+        .map((row) => ({
+          rowId: Number(row?.id),
+          name: toText(row?.[nameColumn]),
+          projectRef: row?.[projectColumn] ?? null,
+        }))
+        .filter((row) => row.name),
+      projectColumnMissing: rows.length > 0 && !hasColumn(rows, projectColumn),
+    };
   }
 
-  const rows = await fetchTableRows(tableName);
-  _cachedProjectNames = normalizeProjectNames(rows, nameColumn);
-  return [..._cachedProjectNames];
-}
-
-async function ensureProjectNameInCatalog(projectName) {
-  const normalizedProjectName = toText(projectName);
-  if (!normalizedProjectName) {
-    throw new Error("Le nom du projet importe est vide.");
-  }
-
-  const table = APP_CONFIG.grist.msProjectNamesTable;
-  const tableName = table?.sourceTable;
-  const nameColumn = table?.columns?.name;
-  if (!tableName || !nameColumn) {
-    throw new Error("Configuration de la table des noms MS Project incomplete.");
-  }
-
-  _cachedProjectNames = null;
-  const existingNames = await buildProjectOptions({ forceRefresh: true });
-  if (existingNames.includes(normalizedProjectName)) return false;
-
-  await applyUserActionsInBatches([
-    ["AddRecord", tableName, null, { [nameColumn]: normalizedProjectName }],
-  ]);
-  invalidateMsProjectCaches({ catalog: true });
-  return true;
+  return {
+    rows: _cachedCatalog.rows.map((row) => ({ ...row })),
+    projectColumnMissing: _cachedCatalog.projectColumnMissing,
+  };
 }
 
 export async function fetchMsProjectRows(selectedProject = "") {
@@ -1404,29 +1510,13 @@ export async function fetchPlanningLinks(xmlName = "") {
     nomXmlColumn ? { [nomXmlColumn]: [normalizedXmlName] } : null
   );
 
-  const idCol = columns.id || "id";
-  const lineCol = resolveColumn(rows, columns.linePlanning, planningTable.linePlanningCandidates || []);
   const nomXmlCol = resolveColumn(rows, columns.nomXml, planningTable.nomXmlCandidates || []);
-  const numberCol = resolveColumn(rows, columns.number || "ID2", ["ID2"]);
-  const nameCol = resolveColumn(rows, columns.taskName || "Taches", ["Taches", "Tache"]);
-  const zoneCol = resolveColumn(rows, columns.zone || "Zone", ["Zone"]);
-  const typeDocCol = resolveColumn(rows, columns.typeDoc || "Type_doc", ["Type_doc", "TypeDoc"]);
-  const serviceCol = resolveColumn(rows, columns.service || SERVICE_COLUMN, [SERVICE_COLUMN]);
-  if (!lineCol) return [];
 
   // Au repli, la table entière arrive : seules les lignes de ce planning comptent.
-  return rows
-    .filter((row) => toText(row?.[lineCol]))
-    .filter((row) => !nomXmlCol || toText(row?.[nomXmlCol]) === normalizedXmlName)
-    .map((row) => ({
-      uniqueNumber: row[lineCol],
-      rowId: row[idCol],
-      number: numberCol ? toText(row[numberCol]) : "",
-      name: nameCol ? toText(row[nameCol]) : "",
-      zone: zoneCol ? toText(row[zoneCol]) : "",
-      typeDoc: typeDocCol ? toText(row[typeDocCol]) : "",
-      service: serviceCol ? toText(row[serviceCol]) : "",
-    }));
+  return toPlanningLinks(
+    rows.filter((row) => !nomXmlCol || toText(row?.[nomXmlCol]) === normalizedXmlName),
+    planningTable
+  );
 }
 
 export { toText };
