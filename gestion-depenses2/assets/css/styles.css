@@ -89,6 +89,25 @@ input {
   box-shadow: var(--shadow-card);
 }
 
+/* Porte du suivi des dépenses : même carte que le tableau d'avancement. */
+.manager-access-gate {
+  padding: 24px;
+  margin-bottom: 20px;
+  border: 1px solid rgba(0, 73, 144, 0.1);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
+}
+
+.manager-access-gate h2 {
+  color: var(--color-primary);
+}
+
+.manager-access-gate p {
+  margin-bottom: 0;
+  color: var(--color-text-muted);
+}
+
 .avancement-dashboard-header {
   margin-bottom: 16px;
 }

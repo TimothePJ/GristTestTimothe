@@ -228,19 +228,29 @@ h2 {
 
 .project-card small { color: var(--muted); }
 
+/* La disposition des lignes suit la largeur de la LISTE, pas celle de la
+   fenêtre : la liste est un conteneur de taille. */
 .assignees-list {
   display: grid;
   gap: 10px;
+  container-type: inline-size;
 }
 
+/* Par défaut, quatre colonnes : la cellule Responsable au-dessus de la cellule
+   Gestion dans la dernière, toutes deux alignées à gauche. Largeur minimale de
+   la ligne : 150 + 130 + 120 + 200 + 3 × 16 + 2 × 17 = 682 px. La colonne
+   Service tient le badge « Service non renseigné ». */
 .assignee-row {
   display: grid;
   grid-template-columns:
-    minmax(200px, 1.4fr)
-    minmax(110px, 0.7fr)
-    minmax(170px, 1fr)
-    minmax(190px, 0.9fr);
-  gap: 16px;
+    minmax(150px, 1.4fr)
+    minmax(130px, 0.7fr)
+    minmax(120px, 1fr)
+    minmax(200px, 1fr);
+  grid-template-areas:
+    "identity service details manager"
+    "identity service details action";
+  gap: 8px 16px;
   align-items: center;
   min-height: 86px;
   padding: 14px 16px;
@@ -256,7 +266,11 @@ h2 {
   box-shadow: 0 7px 18px rgba(16, 42, 67, 0.07);
 }
 
-.assignee-identity { min-width: 0; }
+.assignee-identity { grid-area: identity; min-width: 0; }
+.assignee-service { grid-area: service; }
+.assignee-details { grid-area: details; }
+.assignee-manager { grid-area: manager; align-self: end; }
+.assignee-action { grid-area: action; align-self: start; }
 .assignee-identity strong { display: block; overflow-wrap: anywhere; }
 .assignee-identity small,
 .roles {
@@ -268,17 +282,50 @@ h2 {
 
 .assignee-service,
 .assignee-details,
+.assignee-manager,
 .assignee-action { min-width: 0; }
+
+.assignee-manager {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.manager-hint,
+.manager-none {
+  color: var(--muted);
+  font-size: 12px;
+}
 
 .assignee-action {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: flex-start;
 }
 
 .assignee-action > * { max-width: 100%; }
 
 .assignee-row [data-label]::before { display: none; }
+
+/* Cinq colonnes sur une ligne seulement quand la liste les contient : seuil =
+   150 + 130 + 120 + 200 + 180 + 4 × 16 + 2 × 17 = 878 px, la largeur minimale
+   de cette disposition, qui ne peut donc jamais déborder. */
+@container (min-width: 878px) {
+  .assignee-row {
+    grid-template-columns:
+      minmax(150px, 1.4fr)
+      minmax(130px, 0.7fr)
+      minmax(120px, 1fr)
+      minmax(200px, 0.9fr)
+      minmax(180px, 0.9fr);
+    grid-template-areas: "identity service details manager action";
+    gap: 16px;
+  }
+  .assignee-manager,
+  .assignee-action { align-self: center; }
+  .assignee-action { justify-content: flex-end; }
+}
 
 .badges {
   display: flex;
@@ -299,6 +346,8 @@ h2 {
 .badge.service { background: #e9f7ef; color: var(--success); }
 .badge.project-team { background: #e8f1fb; color: var(--brand-dark); }
 .badge.manual { background: #f2ebff; color: #6333a3; }
+.badge.manager { background: #fff4d6; color: var(--warning); }
+.badge.admin { background: #e6f0fa; color: var(--brand-dark); }
 
 .badge.management-status {
   min-height: 30px;
@@ -324,6 +373,27 @@ button.remove {
 }
 
 button.remove:hover:not(:disabled) { background: #fff0ef; }
+
+button.manager-add {
+  border-color: var(--brand);
+  background: #fff;
+  color: var(--brand);
+}
+
+button.manager-remove {
+  border-color: var(--line);
+  background: #fff;
+  color: var(--muted);
+}
+
+/* Boutons de la cellule Responsable : compacts et sur une seule ligne. */
+button.manager-add,
+button.manager-remove {
+  min-height: 32px;
+  padding: 6px 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
 
 button:hover:not(:disabled) { transform: translateY(-1px); }
 
@@ -364,6 +434,15 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
 .unresolved-item:first-child { border-top: 0; }
 .unresolved-item small { display: block; }
 
+.manager-notice {
+  margin: 0 0 12px;
+  padding: 11px 13px;
+  border: 1px solid #f2d08d;
+  border-radius: 9px;
+  background: #fffaf0;
+  color: #704300;
+}
+
 .add-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(180px, 240px);
@@ -403,9 +482,12 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
   .panel { padding: 16px; }
   .assignee-row {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "identity" "service" "details" "manager" "action";
     gap: 13px;
     min-height: 0;
   }
+  .assignee-manager,
+  .assignee-action { align-self: auto; }
   .assignee-row > [data-label] {
     display: grid;
     gap: 5px;

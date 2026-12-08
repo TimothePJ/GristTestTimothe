@@ -28,6 +28,8 @@ function createRuntimeHarness({
   accessTokenFactory = null,
   applyUserActions = null,
   integrationMode = "automatic",
+  // Noyau servi au runtime : un ancien noyau resté en cache après un déploiement.
+  serviceCore = core,
 } = {}) {
   const windowListeners = new Map();
   const documentListeners = new Map();
@@ -131,7 +133,7 @@ function createRuntimeHarness({
     };
   }
   const window = {
-    GristServiceContextCore: core,
+    GristServiceContextCore: serviceCore,
     GristServiceContextConfig: { mode: integrationMode },
     grist,
     document,
@@ -3142,4 +3144,120 @@ test("fetchProjectRows : table sans colonne de projet connue, aucune ligne", asy
   addZoneSourceTables(harness);
   await harness.api.whenReady();
   assert.deepEqual(Array.from(await harness.api.fetchProjectRows("Team")), []);
+});
+
+const managedNumbers = (state) => Array.from(state.managedProjects, (project) => project.number);
+
+test("un admin gère tous les projets autorisés", async () => {
+  const harness = createRuntimeHarness({ admin: true });
+  const state = await harness.api.whenReady();
+  assert.deepEqual(managedNumbers(state), ["100", "200", "300"]);
+  assert.equal(state.canManageCurrentProject, true);
+  assert.equal(harness.api.canManageProject("300"), true);
+});
+
+test("un ingénieur nommé ne gère que ses projets accessibles", async () => {
+  const harness = createRuntimeHarness();
+  harness.tables.Team.Role = ["Ingénieur"];
+  harness.tables.Team.Responsable = ["200|Beta\n300|Gamma"];
+  const state = await harness.api.whenReady();
+  assert.deepEqual(managedNumbers(state), ["200"]);
+  assert.equal(state.currentProject.number, "100");
+  assert.equal(state.canManageCurrentProject, false);
+  assert.equal(harness.api.canManageProject(), false);
+  assert.equal(harness.api.canManageProject("200"), true);
+  assert.equal(harness.api.canManageProject("300"), false);
+  await harness.api.selectProject("Beta");
+  assert.equal(harness.api.getState().canManageCurrentProject, true);
+  assert.deepEqual(harness.api.getManagedProjects().map((project) => project.number), ["200"]);
+});
+
+test("sans rôle ingénieur, la colonne Responsable ne donne rien", async () => {
+  const harness = createRuntimeHarness();
+  harness.tables.Team.Role = ["Projeteur"];
+  harness.tables.Team.Responsable = ["100|Alpha"];
+  const state = await harness.api.whenReady();
+  assert.deepEqual(managedNumbers(state), []);
+  assert.equal(harness.api.canManageProject("100"), false);
+});
+
+test("sans colonne Responsable, un non-admin ne gère aucun projet", async () => {
+  const harness = createRuntimeHarness();
+  harness.tables.Team.Role = ["Ingénieur"];
+  const state = await harness.api.whenReady();
+  assert.deepEqual(managedNumbers(state), []);
+  assert.equal(state.canManageCurrentProject, false);
+});
+
+test("un utilisateur non reconnu ne gère aucun projet", async () => {
+  const harness = createRuntimeHarness({ admin: true });
+  harness.tables.Team.Moi = [false];
+  const state = await harness.api.whenReady();
+  assert.ok(state.error);
+  assert.deepEqual(managedNumbers(state), []);
+  assert.equal(harness.api.canManageProject("100"), false);
+});
+
+test("une nomination faite dans un autre onglet arrive par le signal d'accès", async () => {
+  const harness = createRuntimeHarness();
+  harness.tables.Team.Role = ["Ingénieur"];
+  await harness.api.whenReady();
+  const seen = [];
+  harness.api.subscribe((state) => seen.push(managedNumbers(state).join(",")));
+  harness.tables.Team.Responsable = ["100|Alpha"];
+  harness.dispatch("storage", { key: core.ACCESS_CHANGED_STORAGE_KEY, newValue: "signal" });
+  await flushAsyncWork();
+  assert.deepEqual(managedNumbers(harness.api.getState()), ["100"]);
+  assert.equal(seen.at(-1), "100");
+});
+
+test("les projets gérés publiés sont des copies", async () => {
+  const harness = createRuntimeHarness({ admin: true });
+  const state = await harness.api.whenReady();
+  state.managedProjects.length = 0;
+  harness.api.getManagedProjects().length = 0;
+  assert.equal(harness.api.getManagedProjects().length, 3);
+});
+
+test("reconnu puis plus reconnu après une relecture : plus aucun projet géré", async () => {
+  const harness = createRuntimeHarness();
+  harness.tables.Team.Role = ["Ingénieur"];
+  harness.tables.Team.Responsable = ["100|Alpha"];
+  const ready = await harness.api.whenReady();
+  assert.equal(ready.error, null);
+  assert.deepEqual(managedNumbers(ready), ["100"]);
+  harness.tables.Team.Moi = [false];
+  harness.dispatch("storage", { key: core.ACCESS_CHANGED_STORAGE_KEY, newValue: "signal" });
+  await flushAsyncWork();
+  const state = harness.api.getState();
+  assert.ok(state.error, "l'utilisateur n'est plus reconnu");
+  assert.deepEqual(managedNumbers(state), []);
+  assert.equal(state.canManageCurrentProject, false);
+  assert.equal(harness.api.canManageProject("100"), false);
+});
+
+// Après un déploiement, un navigateur peut garder l'ancien noyau en cache avec le
+// nouveau runtime : il ne doit pas tomber en erreur pour autant.
+const coreWithoutManagers = (() => {
+  const { getManagedProjectNumbers: _missing, ...oldCore } = core;
+  return oldCore;
+})();
+
+test("ancien noyau sans getManagedProjectNumbers : pas d'erreur, aucun responsable", async () => {
+  const harness = createRuntimeHarness({ serviceCore: coreWithoutManagers });
+  harness.tables.Team.Role = ["Ingénieur"];
+  harness.tables.Team.Responsable = ["100|Alpha"];
+  const state = await harness.api.whenReady();
+  assert.equal(state.error, null);
+  assert.deepEqual(state.allowedProjects.map((project) => project.number), ["100", "200"]);
+  assert.deepEqual(managedNumbers(state), []);
+  assert.equal(harness.api.canManageProject("100"), false);
+});
+
+test("ancien noyau sans getManagedProjectNumbers : un admin gère toujours tout", async () => {
+  const harness = createRuntimeHarness({ admin: true, serviceCore: coreWithoutManagers });
+  const state = await harness.api.whenReady();
+  assert.equal(state.error, null);
+  assert.deepEqual(managedNumbers(state), ["100", "200", "300"]);
+  assert.equal(state.canManageCurrentProject, true);
 });

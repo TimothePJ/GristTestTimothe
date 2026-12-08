@@ -26,6 +26,37 @@ Les anciennes colonnes `Projets_Lecture_*` peuvent être conservées pour
 historique, mais elles ne donnent plus aucun accès. Aucune migration automatique
 ou suppression n'est réalisée.
 
+## 1 bis. Team.Responsable
+
+Créer dans `Team` une colonne ordinaire :
+
+```text
+Responsable
+```
+
+Type : `Text`.
+
+Elle contient les projets dont la personne est responsable, au format de
+`Projets_Access` : une ligne `NumeroProjet|NomProjet` par projet et par nom.
+Le widget d'administration la remplit quand un administrateur nomme ou retire
+un responsable. Il ne crée pas la colonne : si elle manque, il démarre quand
+même et affiche un bandeau qui demande de la créer.
+
+Mise en service :
+
+- ordre : créer la colonne, déployer, puis nommer aussitôt les responsables,
+  car tant qu'aucun responsable n'est nommé, seuls les admins ouvrent
+  `gestion-depenses2` ;
+- les anciens widgets `Synchro` et `synchronisation-plannings` embarquent
+  `gestion-depenses2` : les non-responsables y voient aussi le panneau
+  « Accès réservé » ;
+- un service dont aucun administrateur n'a de `Service` valide ne peut nommer
+  personne depuis la page d'affectations ;
+- `Role` doit contenir « ingénieur » en entier (accents et casse indifférents) :
+  une abréviation comme « Ing. » n'est pas reconnue ;
+- cocher `Admin` sur **toutes** les lignes `Team` d'un administrateur : avec une
+  seule ligne cochée, il n'est admin qu'avec ce compte-là.
+
 ## 2. Identité des personnes
 
 Vérifier dans `Team` :
@@ -88,7 +119,16 @@ Tester au minimum :
 9. une sélection locale révoquée est remplacée ou vidée ;
 10. deux lignes du même nom complet affichent leurs deux emails et reçoivent l'accès ;
 11. un administrateur voit tous les projets ;
-12. `2520` ne donne jamais accès à `252035`.
+12. `2520` ne donne jamais accès à `252035` ;
+13. une personne affectée qui n'est ni admin ni responsable voit le panneau
+    « Accès réservé » dans `gestion-depenses2` ;
+14. un responsable ne trouve dans `gestion-depenses2` que ses projets ;
+15. un responsable dont le projet courant, choisi dans un autre widget, n'est
+    pas un de ses projets voit le panneau, et le projet sélectionné ne change
+    pas ;
+16. après une nomination, la personne nommée ouvre `gestion-depenses2` sans
+    recharger la page, à son prochain retour sur le widget (passé 45 secondes
+    depuis la dernière lecture de ses droits).
 
 ## 6. Sécurité
 

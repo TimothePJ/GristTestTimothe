@@ -4,6 +4,11 @@ export function getDomRefs() {
   }
 
   return {
+    managerAccessGate: document.getElementById("manager-access-gate"),
+    managerAccessGateTitle: document.getElementById("manager-access-gate-title"),
+    managerAccessGateMessage: document.getElementById("manager-access-gate-message"),
+    mainContainer: document.getElementById("expense-main-container"),
+    projectSelection: document.querySelector(".project-selection"),
     projectSelect: document.getElementById("project-select"),
     addProjectForm: document.getElementById("add-project-form"),
     projectNameInput: document.getElementById("project-name"),
@@ -74,6 +79,11 @@ export function getDomRefs() {
 
 export function assertDomRefs(domRefs) {
   const requiredKeys = [
+    "managerAccessGate",
+    "managerAccessGateTitle",
+    "managerAccessGateMessage",
+    "mainContainer",
+    "projectSelection",
     "projectSelect",
     "addProjectForm",
     "projectNameInput",

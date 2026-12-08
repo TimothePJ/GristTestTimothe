@@ -19,6 +19,7 @@
   const DATA_CHANGED_STORAGE_KEY = "grist.service-context.data-changed";
   const DATA_SIGNAL_VERSION = 1;
   const ACCESS_COLUMN = "Projets_Access";
+  const MANAGER_COLUMN = "Responsable";
   const PROJECT_TEAM_TABLE = "ProjectTeam";
   const LEGACY_DEFAULT_SERVICE = "Structure";
   const PROJECTS_TABLE = "Projets2";
@@ -719,6 +720,36 @@
     return numbers;
   }
 
+  function isEngineerTeamRow(teamRow) {
+    return normalizePersonName(teamRow?.Role).includes("ingenieur");
+  }
+
+  function getManagedProjectNumbers(teamRow, { teamRows = [] } = {}) {
+    const numbers = new Set();
+    const equivalentRows = getEquivalentTeamRows(teamRow, teamRows);
+    if (!equivalentRows.some(isEngineerTeamRow)) return numbers;
+    equivalentRows.forEach((row) => {
+      parseProjectAccess(row?.[MANAGER_COLUMN]).forEach((grant) => {
+        numbers.add(grant.projectNumber);
+      });
+    });
+    return numbers;
+  }
+
+  function updateProjectManagerGrant(rawValue, project, enabled) {
+    const grants = parseProjectAccess(rawValue);
+    const projectNumber = normalizeProjectNumber(project?.number);
+    if (!projectNumber) return serializeProjectAccess(grants);
+    const kept = grants.filter((grant) => grant.projectNumber !== projectNumber);
+    if (enabled) {
+      const names = Array.isArray(project?.names) && project.names.length
+        ? project.names
+        : [project?.name || ""];
+      names.forEach((name) => kept.push({ projectNumber, projectName: toText(name) }));
+    }
+    return serializeProjectAccess(kept);
+  }
+
   function getAllowedProjects(teamRow, projects, context = {}) {
     const homeService = normalizeService(teamRow?.Service);
     if (!homeService) return [];
@@ -886,8 +917,18 @@
 
     const assignees = [...byPersonKey.values()].map((assignee) => {
       const { projectTeamRowIds: _projectTeamRowIds, ...publicAssignee } = assignee;
+      const isEngineer = assignee.teamRows.some(isEngineerTeamRow);
       return {
         ...publicAssignee,
+        // Le runtime ne reconnaît l'admin que sur la ligne du compte connecté :
+        // admin ici seulement si TOUTES ses lignes le sont, sinon une personne
+        // cochée sur une seule ligne ne serait ni admin ni nommable avec l'autre.
+        isAdmin: assignee.teamRows.length > 0 && assignee.teamRows.every(isAdminTeamRow),
+        isEngineer,
+        isManager: isEngineer && assignee.teamRows.some((row) => (
+          parseProjectAccess(row?.[MANAGER_COLUMN])
+            .some((grant) => grant.projectNumber === expectedNumber)
+        )),
         sources: [...assignee.sources].sort(),
         roles: [...assignee.roles].sort((left, right) => left.localeCompare(right, "fr")),
       };
@@ -900,6 +941,18 @@
         (assignment) => assignment.projectNumber === expectedNumber
       ),
     };
+  }
+
+  function canNominateProjectManager(adminTeamRow, assignee) {
+    const service = normalizeService(adminTeamRow?.Service);
+    return Boolean(
+      isAdminTeamRow(adminTeamRow) &&
+      service &&
+      assignee?.isEngineer &&
+      !assignee.isAdmin &&
+      Array.isArray(assignee.homeServices) &&
+      assignee.homeServices.includes(service)
+    );
   }
 
   function tableToRows(raw) {
@@ -1158,7 +1211,8 @@
     if (tableName === PROJECT_TEAM_TABLE) return true;
     if (tableName !== "Team") return false;
     const fields = action?.[3] || {};
-    return Object.prototype.hasOwnProperty.call(fields, ACCESS_COLUMN);
+    return Object.prototype.hasOwnProperty.call(fields, ACCESS_COLUMN) ||
+      Object.prototype.hasOwnProperty.call(fields, MANAGER_COLUMN);
   }
 
   function getMutationRecordIds(action) {
@@ -1391,6 +1445,11 @@
     parseDataChangeSignal,
     parseDataChangeSignalDetail,
     ACCESS_COLUMN,
+    MANAGER_COLUMN,
+    isEngineerTeamRow,
+    getManagedProjectNumbers,
+    updateProjectManagerGrant,
+    canNominateProjectManager,
     PROJECT_TEAM_TABLE,
     LEGACY_DEFAULT_SERVICE,
     PROJECTS_TABLE,

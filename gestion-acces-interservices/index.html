@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Affectations projets</title>
   <script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
-  <script src="../shared/service-context-core.js"></script>
-  <link rel="stylesheet" href="./style.css">
+  <script src="../shared/service-context-core.js?v=20261208-resp1"></script>
+  <link rel="stylesheet" href="./style.css?v=20261208-resp1">
 </head>
 <body>
   <main class="access-app">
@@ -15,7 +15,7 @@
         <p class="eyebrow">Administration Grist</p>
         <h1>Affectations projets</h1>
         <p class="hero-copy">
-          Une personne affectée peut modifier les données de son service et consulter les autres services en lecture seule.
+          Une personne affectée peut modifier les données de son service et consulter les autres services en lecture seule. Le suivi des dépenses est réservé aux administrateurs et aux responsables nommés ici.
         </p>
       </div>
       <span id="admin-status" class="status" role="status" aria-live="polite">Chargement…</span>
@@ -56,6 +56,8 @@
             </div>
             <span id="assignees-count" class="count-pill">0</span>
           </div>
+
+          <p id="manager-notice" class="manager-notice" role="status" hidden>Crée la colonne Texte « Responsable » dans Team pour nommer des responsables.</p>
 
           <div id="assignees-list" class="assignees-list" role="list" aria-live="polite"></div>
 
@@ -100,6 +102,6 @@
       <p id="fatal-message"></p>
     </section>
   </main>
-  <script src="./app.js"></script>
+  <script src="./app.js?v=20261208-resp1"></script>
 </body>
 </html>
