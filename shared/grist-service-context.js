@@ -22,6 +22,7 @@
     projectTeamRows: [],
     catalogProjects: [],
     projects: [],
+    managedProjects: [],
     homeService: "",
     selectedService: "",
     allowedServices: [],
@@ -187,6 +188,19 @@
       ? [...state.catalogProjects]
       : state.catalogProjects.filter((project) => effectiveNumbers.has(project.number));
     state.projectScope = core.getProjectScope(state.projects, state.catalogProjects);
+    // Un ancien noyau resté en cache après un déploiement n'a pas cette fonction :
+    // aucun responsable alors, plutôt qu'une erreur dans tous les widgets.
+    const managedNumbers = typeof core.getManagedProjectNumbers === "function"
+      ? core.getManagedProjectNumbers(state.teamRow, { teamRows: state.teamRows })
+      : new Set();
+    state.managedProjects = state.isAdmin
+      ? [...state.projects]
+      : state.projects.filter((project) => managedNumbers.has(project.number));
+  }
+
+  function canManageProject(projectNumber = state.currentProject?.number) {
+    const number = core.normalizeProjectNumber(projectNumber);
+    return Boolean(number) && state.managedProjects.some((project) => project.number === number);
   }
 
   function reconcileServices() {
@@ -260,6 +274,8 @@
       selectedService: state.selectedService,
       allowedServices: [...state.allowedServices],
       allowedProjects: state.projects.map(cloneProject),
+      managedProjects: state.managedProjects.map(cloneProject),
+      canManageCurrentProject: canManageProject(),
       currentProject,
       projectAliases: currentProject?.names?.length
         ? [...currentProject.names]
@@ -1195,6 +1211,7 @@
       state.homeService = "";
       state.selectedService = "";
       state.allowedServices = [];
+      state.managedProjects = [];
       mountSelector();
       applyReadonlyUi();
       notify();
@@ -2563,6 +2580,8 @@
     getHomeService: () => state.homeService,
     getCurrentProject: () => state.currentProject ? { ...state.currentProject } : null,
     getAllowedProjects: () => state.projects.map((project) => ({ ...project })),
+    getManagedProjects: () => state.managedProjects.map((project) => ({ ...project })),
+    canManageProject,
     getAccessMode: getCurrentAccessMode,
     canEdit: canEditCurrentSelection,
     isReadOnly: () => !canEditCurrentSelection(),

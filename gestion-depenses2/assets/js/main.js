@@ -115,6 +115,12 @@ import {
   resolveClickedMonthKey,
   validateEffectifInput,
 } from "./utils/chargePlanSegmentForm.js";
+import {
+  describeManagerGate,
+  filterManagedProjectRows,
+  resolveManagerGate,
+} from "./utils/managerAccess.js";
+import { createManagerGateController } from "./utils/managerGateController.js";
 
 // Une seule ecriture de segment a la fois : cf. createChargePlanSaveLock.
 // `onStall` : l'ecriture n'a jamais rendu la main, on rend la fenetre fermable
@@ -159,6 +165,9 @@ let expenseDataReady = false;
 let expenseDataLoadingPromise = null;
 let expenseDataLoadGeneration = 0;
 let expenseDataRefreshBound = false;
+let expenseDataRefreshUnsubscribers = [];
+let expenseDataRefreshBindToken = 0;
+let managerGateRefreshBound = false;
 let expenseServiceRefreshBound = false;
 let projectActivationRefreshPromise = null;
 let suppressChargePlanSyncEvents = false;
@@ -2076,8 +2085,10 @@ let lastRenderedProjectId = null;
 
 function renderApp() {
   cancelDeferredProjectViewsRender();
-  renderProjectOptions(dom.projectSelect, state.projects, state.selectedProjectId);
-  const selectedProject = getSelectedProject();
+  const gate = getManagerGate();
+  renderManagerGate(gate);
+  renderProjectOptions(dom.projectSelect, state.projects, gate.open ? state.selectedProjectId : null);
+  const selectedProject = gate.open ? getSelectedProject() : null;
   lastRenderedProjectId = selectedProject?.id ?? null;
   if (
     editingChargePlanSegment &&
@@ -2573,9 +2584,27 @@ function applyChargePlanSyncViewport(viewport = {}) {
 // Chargement léger au démarrage : uniquement la table Projets pour peupler le sélecteur.
 // Les 8 autres tables sont chargées par loadData() après sélection d'un projet.
 async function initProjectDropdown() {
-  cachedProjectRows = await fetchProjectsForDropdown();
+  // La porte lit les droits calculés par le runtime : il doit avoir fini.
+  await window.GristServiceContext?.whenReady?.();
+  // Projets2 illisible : la porte est évaluée quand même, sinon la page resterait
+  // vide et sourde à tout changement de contexte jusqu'au rechargement. L'erreur
+  // est relancée ensuite pour que bootstrap la journalise.
+  let projectRowsFailure = null;
+  try {
+    cachedProjectRows = await fetchProjectsForDropdown();
+  } catch (error) {
+    projectRowsFailure = { error };
+  }
+  const gate = evaluateManagerGate();
+  managerGateController.markReady();
+  if (!gate.open) {
+    showClosedManagerGate(gate);
+    if (projectRowsFailure) throw projectRowsFailure.error;
+    return;
+  }
+  if (projectRowsFailure) throw projectRowsFailure.error;
   const emptyTables = {
-    projectRows: cachedProjectRows,
+    projectRows: filterManagedProjectRows(cachedProjectRows, gate),
     budgetRows: [], listePlanRows: [], planningProjectRows: [],
     projectTeamRows: [], timesheetRows: [], timeSegmentRows: [],
     timeRealRows: [], teamRows: [],
@@ -2640,6 +2669,12 @@ async function performLoadData(
     if (loadGeneration !== expenseDataLoadGeneration) return false;
     cachedProjectRows = projectRows;
   }
+  // Porte relue à chaque chargement, avant toute table de données.
+  const gate = evaluateManagerGate();
+  if (!gate.open) {
+    showClosedManagerGate(gate);
+    return false;
+  }
   // Charger les 8 tables de données (hors Projets)
   let dataTables;
   try {
@@ -2649,7 +2684,7 @@ async function performLoadData(
     throw error;
   }
   if (loadGeneration !== expenseDataLoadGeneration) return false;
-  const tables = { projectRows: cachedProjectRows, ...dataTables };
+  const tables = { projectRows: filterManagedProjectRows(cachedProjectRows, gate), ...dataTables };
   const { projects, teamMembers, allTimeSegmentRows } = buildExpenseData(tables);
   planningManagementHover = null;
 
@@ -2752,6 +2787,9 @@ function bindExpenseDataRefresh() {
 
   const tables = APP_CONFIG.grist.tables;
   expenseDataRefreshBound = true;
+  // La résolution des absences peut revenir après la fermeture de la porte : le
+  // jeton dit si cette pose est toujours la bonne.
+  const bindToken = ++expenseDataRefreshBindToken;
   // La liste doit couvrir TOUT ce que fetchProjectDataTables relit, sinon une
   // section se redessine avec des données que personne n'a rafraîchies. Il y
   // manquait l'annuaire — d'où « Gestion - Equipe » figée — et les absences, que
@@ -2759,7 +2797,8 @@ function bindExpenseDataRefresh() {
   // Les absences n'ont pas le même identifiant selon les documents, et le réveil
   // compare les noms au caractère près : on enregistre donc l'identifiant résolu.
   void resolveTimeOutTableId().then((timeOutTableId) => {
-    serviceContext.watchContextTables(
+    if (bindToken !== expenseDataRefreshBindToken) return;
+    expenseDataRefreshUnsubscribers.push(serviceContext.watchContextTables(
       [timeOutTableId],
       () => {
         if (!cachedProjectRows) return;
@@ -2773,7 +2812,7 @@ function bindExpenseDataRefresh() {
         projectScopedSignals: true,
         acceptAnyNativeTableSignal: true,
       }
-    );
+    ));
   }).catch(() => {
     // Document sans table d'absences : rien à surveiller.
   });
@@ -2781,7 +2820,7 @@ function bindExpenseDataRefresh() {
   // table qui porte la section, les mutations du runtime annoncent exactement les
   // tables touchees aux autres fenetres, et le focus effectue une revalidation
   // conditionnelle. Les watchers ci-dessous ne relisent donc que sur evenement.
-  serviceContext.watchContextTables(
+  expenseDataRefreshUnsubscribers.push(serviceContext.watchContextTables(
     [
       tables.projects,
       tables.budget,
@@ -2813,7 +2852,129 @@ function bindExpenseDataRefresh() {
       projectScopedSignals: true,
       acceptAnyNativeTableSignal: true,
     }
-  );
+  ));
+}
+
+// Porte fermée, plus aucune table de données ne doit être relue en arrière-plan.
+// Une fonction d'arrêt qui lève n'empêche pas d'arrêter les autres, et la liste
+// est toujours vidée : une réouverture repose des surveillances à neuf.
+function unbindExpenseDataRefresh() {
+  if (!expenseDataRefreshBound) return;
+  expenseDataRefreshBound = false;
+  expenseDataRefreshBindToken += 1;
+  const stops = expenseDataRefreshUnsubscribers;
+  expenseDataRefreshUnsubscribers = [];
+  stops.forEach((stopWatching) => {
+    try {
+      stopWatching();
+    } catch (error) {
+      console.error("Erreur arrêt d'une surveillance gestion-depenses2 :", error);
+    }
+  });
+}
+
+// La porte : le suivi des dépenses est réservé aux admins et aux responsables du
+// projet. Les surveillances de tables n'existent que porte ouverte.
+const managerGateController = createManagerGateController({
+  readContextState: () => window.GristServiceContext?.getState?.() ?? null,
+  onOpen: () => bindExpenseDataRefresh(),
+  onClose: () => unbindExpenseDataRefresh(),
+  onClosedByContext: (gate) => showClosedManagerGate(gate),
+  onReopen: (gate) => {
+    void reopenManagerGate(gate);
+  },
+});
+
+// Réouverture décidée par la porte. Si le chargement échoue, l'écran ne doit pas
+// garder le refus : la porte oublie son empreinte (la prochaine notification
+// agira de nouveau) et le rendu montre la porte réelle.
+function reopenManagerGate(gate) {
+  return loadData({
+    preferredProjectNumber: gate.currentProject?.number || "",
+    refreshProjects: true,
+  }).catch((error) => {
+    console.error("Erreur réouverture gestion-depenses2 :", error);
+    managerGateController.invalidate();
+    renderApp();
+  });
+}
+
+// Pour le rendu : la porte telle qu'elle est, sans rien mémoriser ni poser.
+function getManagerGate() {
+  return resolveManagerGate(window.GristServiceContext?.getState?.() ?? null);
+}
+
+// Pour les chargements : la porte vue devient la référence et pose ou retire
+// les surveillances.
+function evaluateManagerGate() {
+  return managerGateController.evaluate();
+}
+
+// Attribut ET style en ligne : une feuille de style en cache ne doit pas pouvoir
+// laisser voir le contenu.
+function setGateHidden(element, hidden) {
+  element.hidden = hidden;
+  element.style.display = hidden ? "none" : "";
+}
+
+// Le sélecteur de service du runtime (et son « Modification autorisée ») n'a
+// pas de sens à côté du panneau. Sa feuille injectée impose display:grid
+// !important : seul un style en ligne important le masque. Cherché à chaque
+// rendu : c'est le runtime qui le crée, il peut ne pas exister encore.
+function setServiceContextControlHidden(hidden) {
+  const control = document.getElementById("grist-service-context-control");
+  if (!control) return;
+  if (hidden) control.style.setProperty("display", "none", "important");
+  else control.style.removeProperty("display");
+}
+
+function renderManagerGate(gate) {
+  const { title, message } = describeManagerGate(gate);
+  dom.managerAccessGateTitle.textContent = title;
+  dom.managerAccessGateMessage.textContent = message;
+  setGateHidden(dom.managerAccessGate, gate.open);
+  setGateHidden(dom.mainContainer, !gate.open);
+  // Un responsable d'autres projets garde la liste pour choisir l'un des siens.
+  setGateHidden(dom.projectSelection, !gate.open && gate.managedNumbers.length === 0);
+  setServiceContextControlHidden(!gate.open);
+  if (gate.open) return;
+  // Aucune fenêtre ne reste ouverte sur des données que la porte cache.
+  if (!dom.editBudgetModal.hidden) resetEditBudgetForm();
+  if (editingChargePlanSegment) resetEditChargePlanForm();
+  // resetEditChargePlanForm garde la fenêtre segment ouverte pendant un
+  // enregistrement ; elle est hors du bloc principal : la porte la ferme.
+  closeModal(dom.editSegmentModal);
+  closePlanningAlertsPopup();
+}
+
+// Porte fermée : le panneau d'abord (contenu masqué), puis le chargement en
+// cours perd le droit d'afficher, la liste ne garde que les projets gérés, rien
+// n'est sélectionné ni chargé. Si la suite levait, rien d'ancien ne resterait visible.
+function showClosedManagerGate(gate) {
+  // D'abord ce qui ne peut pas échouer : un chargement en cours ne doit plus rien
+  // afficher, même si la fermeture des fenêtres ci-dessous levait une erreur.
+  expenseDataLoadGeneration += 1;
+  expenseDataReady = false;
+  renderManagerGate(gate);
+  const { projects } = buildExpenseData({
+    projectRows: filterManagedProjectRows(cachedProjectRows || [], gate),
+    budgetRows: [], listePlanRows: [], planningProjectRows: [],
+    projectTeamRows: [], timesheetRows: [], timeSegmentRows: [],
+    timeRealRows: [], teamRows: [], avancementRows: [], serviceRows: [],
+  });
+  setState({ projects, teamMembers: [], allTimeSegmentRows: [], selectedProjectId: null });
+  window.__depenses2Projects = projects;
+  renderApp();
+}
+
+// Le runtime prévient de tout changement de contexte : projet choisi ici ou
+// ailleurs, droits relus, service changé. La porte décide s'il faut agir.
+function bindManagerGateRefresh() {
+  if (managerGateRefreshBound) return;
+  const serviceContext = window.GristServiceContext;
+  if (typeof serviceContext?.subscribe !== "function") return;
+  managerGateRefreshBound = true;
+  serviceContext.subscribe(() => managerGateController.handleContextChange());
 }
 
 // Un simple focus ne doit jamais bloquer une mise a jour distante de Gestion -
@@ -4937,6 +5098,9 @@ function reconcileProjectOnWidgetActivation() {
 
   projectActivationRefreshPromise = (async () => {
     if (!dom || !state.projects.length) return false;
+    // Porte fermée, la liste ne contient que les projets gérés : la recherche par
+    // nom y trouverait un homonyme et changerait le projet de tous les widgets.
+    if (!getManagerGate().open) return false;
 
     const sharedProject = findSharedProjectForActivation();
     if (!sharedProject) return false;
@@ -6087,7 +6251,7 @@ export async function bootstrap() {
   initGrist();
   bindEvents();
   bindExpenseServiceRefresh();
-  bindExpenseDataRefresh();
+  bindManagerGateRefresh();
   // Chargement initial : uniquement la table Projets pour peupler le sélecteur.
   // Les 8 tables de données sont chargées par loadData() après sélection d'un projet.
   await initProjectDropdown();

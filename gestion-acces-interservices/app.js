@@ -7,8 +7,11 @@
     projectTeamRows: [],
     projects: [],
     currentAdmin: null,
+    managerColumnAvailable: false,
     selectedProjectNumber: "",
     busy: false,
+    writeCount: 0,
+    refreshPending: false,
     initialized: false,
     renderedSignature: "",
   };
@@ -27,6 +30,7 @@
     assigneesSummary: document.getElementById("assignees-summary"),
     assigneesCount: document.getElementById("assignees-count"),
     assigneesList: document.getElementById("assignees-list"),
+    managerNotice: document.getElementById("manager-notice"),
     unresolvedPanel: document.getElementById("unresolved-panel"),
     unresolvedSummary: document.getElementById("unresolved-summary"),
     unresolvedList: document.getElementById("unresolved-list"),
@@ -225,6 +229,49 @@
     renderAssignments();
   }
 
+  function canNominateManager(assignee) {
+    return state.managerColumnAvailable &&
+      core.canNominateProjectManager(state.currentAdmin, assignee);
+  }
+
+  function renderManagerCell(assignee, project) {
+    const cell = document.createElement("div");
+    cell.className = "assignee-manager";
+    cell.dataset.label = "Responsable";
+    if (assignee.isAdmin) {
+      cell.appendChild(createBadge("Admin", "admin"));
+      return cell;
+    }
+    if (!state.managerColumnAvailable || !assignee.isEngineer) {
+      const none = document.createElement("span");
+      none.className = "manager-none";
+      none.textContent = "—";
+      if (state.managerColumnAvailable) {
+        none.title = "Seuls les ingénieurs peuvent être responsables.";
+      }
+      cell.appendChild(none);
+      return cell;
+    }
+    if (assignee.isManager) {
+      cell.appendChild(createBadge("★ Responsable", "manager"));
+    }
+    if (canNominateManager(assignee)) {
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.className = assignee.isManager ? "manager-remove" : "manager-add";
+      toggle.textContent = assignee.isManager ? "Retirer comme responsable" : "Nommer responsable";
+      toggle.disabled = state.busy;
+      toggle.addEventListener("click", () => setProjectManager(assignee, project, !assignee.isManager));
+      cell.appendChild(toggle);
+    } else {
+      const hint = document.createElement("small");
+      hint.className = "manager-hint";
+      hint.textContent = "Géré par son service";
+      cell.appendChild(hint);
+    }
+    return cell;
+  }
+
   function renderAssignmentRow(assignee, project) {
     const row = document.createElement("article");
     row.className = "assignee-row";
@@ -299,7 +346,7 @@
       ));
     }
 
-    row.append(identity, service, details, action);
+    row.append(identity, service, details, renderManagerCell(assignee, project), action);
     return row;
   }
 
@@ -328,6 +375,7 @@
 
   function renderAssignments() {
     const project = selectedProject();
+    dom.managerNotice.hidden = state.managerColumnAvailable;
     dom.assigneesList.replaceChildren();
     if (!project) {
       dom.assigneesCount.textContent = "0";
@@ -410,6 +458,31 @@
     dom.personSelect.disabled = state.busy || !visiblePeople.length;
   }
 
+  // Une lecture partie avant cette écriture répondrait avec les lignes d'avant :
+  // le compteur la fait ignorer (voir loadData).
+  function applyActions(actions) {
+    state.writeCount += 1;
+    return window.grist.docApi.applyUserActions(actions);
+  }
+
+  // Après une écriture, l'écran montre l'état en mémoire : l'empreinte le suit,
+  // pour qu'une relecture des mêmes données ne redessine pas la page. Une
+  // relecture remise pendant l'écriture est faite maintenant, une seule fois.
+  function renderAfterWrite() {
+    setBusy(false);
+    renderAssignments();
+    state.renderedSignature = computeDataSignature();
+    if (state.refreshPending) refreshFromDocument();
+  }
+
+  // Une relecture sans changement remplace les lignes en mémoire sans redessiner
+  // la liste : un bouton garde alors la personne de son rendu. L'action repart
+  // de la personne telle qu'elle est maintenant.
+  function findCurrentAssignee(assignee, project) {
+    return core.getProjectAssignees(state.teamRows, state.projectTeamRows, project.number)
+      .assignees.find((current) => current.personKey === assignee.personKey) || null;
+  }
+
   async function addSelectedPeople() {
     if (state.busy) return;
     const project = selectedProject();
@@ -454,7 +527,7 @@
     setBusy(true, "Ajout en cours…");
     setMessage("Enregistrement…");
     try {
-      await window.grist.docApi.applyUserActions(actions);
+      await applyActions(actions);
       updates.forEach(({ teamRow, serialized }) => {
         teamRow[core.ACCESS_COLUMN] = serialized;
       });
@@ -467,41 +540,64 @@
       console.error("Ajout des affectations impossible :", error);
       setMessage("L’ajout a échoué. Réessaie ou contacte un administrateur.", "error");
     } finally {
-      setBusy(false);
-      renderAssignments();
+      renderAfterWrite();
     }
   }
 
   async function removeManualAssignment(assignee, project) {
     if (state.busy) return;
-    const remainsViaProjectTeam = assignee.sources.includes("project-team");
-    const confirmation = remainsViaProjectTeam
-      ? `${getBusinessPersonName(assignee)} restera rattaché(e) depuis la gestion du projet. Retirer seulement l’ajout manuel ?`
-      : `Retirer ${getBusinessPersonName(assignee)} du projet ${project.number} ?`;
+    const person = findCurrentAssignee(assignee, project);
+    if (!person?.sources.includes("manual")) {
+      setMessage("Le retrait a échoué. Réessaie ou contacte un administrateur.", "error");
+      renderAssignments();
+      return;
+    }
+    const remainsViaProjectTeam = person.sources.includes("project-team");
+    // Sans accès au projet, une entrée Responsable ne donne plus rien : on la vide
+    // dans la même écriture pour qu'une réaffectation ne la réveille pas en silence.
+    const updates = person.teamRows.map((teamRow) => {
+      const fields = {
+        [core.ACCESS_COLUMN]: core.serializeProjectAccess(
+          core.parseProjectAccess(teamRow?.[core.ACCESS_COLUMN])
+            .filter((grant) => grant.projectNumber !== project.number)
+        ),
+      };
+      const managesProject = core.parseProjectAccess(teamRow?.[core.MANAGER_COLUMN])
+        .some((grant) => grant.projectNumber === project.number);
+      if (!remainsViaProjectTeam && state.managerColumnAvailable && managesProject) {
+        fields[core.MANAGER_COLUMN] = core.updateProjectManagerGrant(
+          teamRow[core.MANAGER_COLUMN],
+          project,
+          false
+        );
+      }
+      return { teamRow, fields };
+    });
+    // L'entrée est vidée dans tous les cas, mais la phrase n'est dite qu'à qui
+    // était vraiment responsable : pas à un non-ingénieur (« — ») ni à un admin.
+    const losesManagerStatus = person.isManager && !person.isAdmin &&
+      updates.some(({ fields }) => core.MANAGER_COLUMN in fields);
+    const confirmation = (remainsViaProjectTeam
+      ? `${getBusinessPersonName(person)} restera rattaché(e) depuis la gestion du projet. Retirer seulement l’ajout manuel ?`
+      : `Retirer ${getBusinessPersonName(person)} du projet ${project.number} ?`) +
+      (losesManagerStatus ? " Il ou elle ne sera plus responsable de ce projet." : "");
     if (!window.confirm(confirmation)) return;
 
-    const updates = assignee.teamRows.map((teamRow) => ({
-      teamRow,
-      serialized: core.serializeProjectAccess(
-        core.parseProjectAccess(teamRow?.[core.ACCESS_COLUMN])
-          .filter((grant) => grant.projectNumber !== project.number)
-      ),
-    }));
-    const actions = updates.map(({ teamRow, serialized }) => [
+    const actions = updates.map(({ teamRow, fields }) => [
       "UpdateRecord",
       "Team",
       Number(teamRow.id),
-      { [core.ACCESS_COLUMN]: serialized },
+      fields,
     ]);
     if (!actions.length) return;
     setBusy(true, "Action en cours…");
     setMessage("Révocation…");
     try {
-      await window.grist.docApi.applyUserActions(actions);
-      updates.forEach(({ teamRow, serialized }) => {
-        teamRow[core.ACCESS_COLUMN] = serialized;
+      await applyActions(actions);
+      updates.forEach(({ teamRow, fields }) => {
+        Object.assign(teamRow, fields);
       });
-      signalAssignmentsChanged(assignee.teamIds, "remove");
+      signalAssignmentsChanged(person.teamIds, "remove");
       setMessage(
         remainsViaProjectTeam
           ? "Ajout manuel retiré. Le rattachement depuis la gestion du projet reste actif."
@@ -512,8 +608,51 @@
       console.error("Révocation impossible :", error);
       setMessage("Le retrait a échoué. Réessaie ou contacte un administrateur.", "error");
     } finally {
-      setBusy(false);
+      renderAfterWrite();
+    }
+  }
+
+  async function setProjectManager(assignee, project, enabled) {
+    if (state.busy) return;
+    // Le bouton n'existe que si la règle est vraie, mais l'écran peut dater
+    // d'avant une relecture : la règle est revérifiée au moment d'écrire, sur
+    // la personne telle qu'elle est maintenant.
+    const person = findCurrentAssignee(assignee, project);
+    if (!person || !canNominateManager(person)) {
+      setMessage("Tu ne peux nommer que les ingénieurs de ton service.", "error");
       renderAssignments();
+      return;
+    }
+    const updates = person.teamRows.map((teamRow) => ({
+      teamRow,
+      serialized: core.updateProjectManagerGrant(teamRow?.[core.MANAGER_COLUMN], project, enabled),
+    }));
+    const actions = updates.map(({ teamRow, serialized }) => [
+      "UpdateRecord",
+      "Team",
+      Number(teamRow.id),
+      { [core.MANAGER_COLUMN]: serialized },
+    ]);
+    const personName = getBusinessPersonName(person);
+    setBusy(true);
+    setMessage("Enregistrement…");
+    try {
+      await applyActions(actions);
+      updates.forEach(({ teamRow, serialized }) => {
+        teamRow[core.MANAGER_COLUMN] = serialized;
+      });
+      signalAssignmentsChanged(person.teamIds, enabled ? "manager-add" : "manager-remove");
+      setMessage(
+        enabled
+          ? `${personName} est responsable du projet ${project.number}.`
+          : `${personName} n’est plus responsable du projet ${project.number}.`,
+        "success"
+      );
+    } catch (error) {
+      console.error("Mise à jour du responsable impossible :", error);
+      setMessage("La mise à jour a échoué. Réessaie ou contacte un administrateur.", "error");
+    } finally {
+      renderAfterWrite();
     }
   }
 
@@ -527,17 +666,24 @@
     return new Set(Object.keys(raw || {}));
   }
 
+  // Renvoie false, sans rien toucher, quand une écriture est partie pendant la
+  // lecture : ses lignes seraient celles d'avant l'écriture.
   async function loadData() {
+    const writeCountAtStart = state.writeCount;
     const [rawTeam, rawProjects, rawProjectTeam] = await Promise.all([
       window.grist.docApi.fetchTable("Team"),
       window.grist.docApi.fetchTable("Projets2"),
       window.grist.docApi.fetchTable(core.PROJECT_TEAM_TABLE),
     ]);
-    if (!tableColumns(rawTeam).has(core.ACCESS_COLUMN)) {
+    if (state.writeCount !== writeCountAtStart) return false;
+    const teamColumns = tableColumns(rawTeam);
+    if (!teamColumns.has(core.ACCESS_COLUMN)) {
       throw new Error(
         "La configuration des affectations manuelles est incomplète. Contacte un administrateur Grist."
       );
     }
+    // Colonne facultative : sans elle, la page fonctionne et un bandeau l'explique.
+    state.managerColumnAvailable = teamColumns.has(core.MANAGER_COLUMN);
     state.teamRows = core.tableToRows(rawTeam).filter((row) => Number(row?.id) > 0);
     state.projectTeamRows = core.tableToRows(rawProjectTeam)
       .filter((row) => Number(row?.id) > 0);
@@ -556,6 +702,7 @@
     if (!state.projects.some((project) => project.number === state.selectedProjectNumber)) {
       state.selectedProjectNumber = state.projects[0].number;
     }
+    return true;
   }
 
   function bindEvents() {
@@ -595,9 +742,20 @@
   // identiques, l'écran ne bouge pas et la position de lecture est conservée.
   // Seule exception : l'espace de travail masqué après une erreur, qu'il faut
   // rétablir même si les données n'ont pas bougé.
+  // Une relecture demandée pendant une écriture, ou écartée par elle, apportait
+  // peut-être des changements faits ailleurs : elle est remise à la fin de
+  // l'écriture (renderAfterWrite), ou refaite aussitôt si celle-ci est finie.
   function refreshFromDocument() {
-    if (state.busy) return;
-    loadData().then(() => {
+    if (state.busy) {
+      state.refreshPending = true;
+      return;
+    }
+    state.refreshPending = false;
+    loadData().then((applied) => {
+      if (!applied) {
+        refreshFromDocument();
+        return;
+      }
       const signature = computeDataSignature();
       if (signature === state.renderedSignature && !dom.workspace.hidden) return;
       state.renderedSignature = signature;

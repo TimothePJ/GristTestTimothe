@@ -48,6 +48,92 @@ Une ligne `Team` sans service valide ne donne aucun contexte exploitable.
 Une ligne métier dont le service est vide n'est plus interprétée comme
 `Structure`.
 
+## Responsable de projet
+
+`gestion-depenses2` (budget, taux journaliers, pointage, dépenses) est réservé
+aux administrateurs et aux responsables de projet.
+
+Les responsables sont enregistrés dans `Team.Responsable`, une colonne `Text`
+au même format que `Team.Projets_Access` :
+
+```text
+NumeroProjet|NomProjet
+```
+
+Une ligne par projet ; quand un numéro porte plusieurs noms, une ligne par nom.
+Le numéro fait foi. Nommer ou retirer un responsable écrit les lignes du projet
+concerné sur toutes les lignes `Team` de la personne (une par email) ; ce que
+chaque ligne contient pour les autres projets ne bouge pas.
+
+Une personne est responsable d'un projet quand les trois conditions sont
+réunies :
+
+1. elle est ingénieure : `Team.Role`, sans accents ni casse, contient
+   `ingenieur` ;
+2. le projet figure dans sa colonne `Responsable` ;
+3. le projet lui est accessible (`ProjectTeam ∪ Team.Projets_Access`).
+
+Une entrée qui ne remplit pas les trois conditions est ignorée. Un
+administrateur (`Team.Admin`) est traité comme responsable de tous les projets,
+sans que rien ne soit écrit pour lui. Colonne absente ou vide : personne n'est
+responsable, seuls les administrateurs ouvrent `gestion-depenses2`.
+
+Pour une personne dont les lignes `Team` diffèrent : elle est ingénieure si une
+de ses lignes l'est, et du même service qu'un administrateur si une de ses
+lignes porte ce service. Pour « admin », les widgets ne regardent que la ligne
+du compte connecté ; la page d'affectations ne traite une personne en admin
+(pastille « Admin », pas de bouton) que si **toutes** ses lignes ont `Admin`
+coché, sinon elle peut être nommée responsable comme tout ingénieur du service.
+Cocher donc `Admin` sur toutes les lignes `Team` d'un administrateur.
+
+Dans `gestion-depenses2` :
+
+- un administrateur ne voit aucun changement ;
+- un responsable ne trouve dans la liste que ses projets ; dans un projet, il
+  modifie son service et consulte les deux autres en lecture seule, comme
+  avant ;
+- les autres voient le panneau « Accès réservé » ; aucune donnée du projet
+  n'est chargée.
+
+Les trois textes de fermeture :
+
+| Cas | Texte affiché |
+| --- | --- |
+| profil non reconnu (runtime absent, pas prêt, en erreur, ou personne introuvable dans `Team`) | « Votre profil utilisateur n'a pas pu être identifié. » |
+| responsable d'aucun projet | « Le suivi des dépenses est réservé aux responsables de projet et aux administrateurs. » |
+| projet courant qui n'est pas un de ses projets (choisi dans un autre widget) | « Vous n'êtes pas responsable du projet {numéro} — {nom}. Choisissez l'un de vos projets dans la liste. » |
+
+Dans le dernier cas, la liste de ses projets reste proposée et y choisir un
+projet l'ouvre. Le widget ne change jamais de lui-même le projet sélectionné
+dans les autres widgets.
+
+Les responsables sont nommés et retirés par les administrateurs dans
+`gestion-acces-interservices`. Un administrateur ne nomme que les ingénieurs,
+non administrateurs, de son propre service (`Team.Service` de sa ligne
+courante), parmi les personnes déjà affectées au projet. Un administrateur sans
+service valide ne nomme personne.
+
+Une nomination passe par le signal `grist.project-access-changed`, écrit dans
+`localStorage` : il ne sort pas du navigateur de l'administrateur. Dans ce
+navigateur, `gestion-depenses2` s'ouvre ou se ferme tout de suite. Sur le poste
+de la personne nommée, le changement arrive comme tout changement de droits :
+au prochain retour sur le widget, quand la copie des droits a plus de 45
+secondes, ou au rechargement de la page.
+
+Une personne retirée de l'équipe du projet dans `gestion-depenses2` garde son
+entrée `Responsable` : `gestion-depenses2` n'écrit pas dans `Team`. L'entrée
+reste sans effet tant que la personne n'a plus accès au projet, mais si elle est
+réaffectée, elle redevient responsable ; sa pastille réapparaît alors dans
+`gestion-acces-interservices`, où un administrateur peut la retirer. De même,
+une personne qui n'est plus ingénieure garde son entrée, qui ne donne plus rien.
+Deux homonymes de `Team`, déjà fusionnés en une seule personne, partagent aussi
+le statut de responsable.
+
+Ce contrôle est fait dans le JavaScript des widgets, comme le reste des droits
+projet et service. Ce n'est pas une frontière de sécurité serveur : une
+personne qui ouvre directement les tables Grist voit toujours `Budget` et les
+taux (voir « Limite de sécurité actuelle »).
+
 ## Résolution de ProjectTeam.Name
 
 `ProjectTeam.Name` est rapproché de `Team` dans cet ordre :
@@ -83,13 +169,22 @@ Il permet :
 - l'ajout manuel de plusieurs personnes ;
 - la consultation du service, du rôle et de la source ;
 - la révocation d'un ajout manuel ;
+- la nomination et le retrait des responsables de projet (colonne
+  « Responsable » de chaque ligne, voir « Responsable de projet ») ;
 - le diagnostic des noms ProjectTeam non reconnus ou ambigus.
 
 Le widget ne supprime jamais une ligne `ProjectTeam`. Retirer un ajout manuel
 ne retire donc pas l'accès si la personne reste présente dans `ProjectTeam`.
+Quand la personne ne reste pas affectée par `ProjectTeam`, la même écriture
+vide aussi son entrée `Responsable` pour ce projet ; la confirmation le dit
+quand la personne en était vraiment responsable (ingénieure, non admin).
 
 La colonne `Team.Projets_Access` doit être créée manuellement avant d'ouvrir le
 widget. Aucun changement de schéma n'est effectué silencieusement.
+
+La colonne `Team.Responsable` n'empêche pas le widget de démarrer : si elle
+manque, un bandeau demande de la créer, aucune pastille ni aucun bouton de
+responsable n'est affiché, et le reste de la page fonctionne comme avant.
 
 ## Runtime partagé
 

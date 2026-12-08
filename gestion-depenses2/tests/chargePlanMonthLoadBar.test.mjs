@@ -398,6 +398,9 @@ function mountLoadData(tables) {
     buildExpenseData,
 
     // --- bouchons ------------------------------------------------------------
+    evaluateManagerGate: () => ({ open: true }),
+    showClosedManagerGate: () => {},
+    filterManagedProjectRows: (rows) => rows,
     setState: (patch) => Object.assign(state, patch),
     fetchProjectsForDropdown: async () => tables.projectRows,
     fetchProjectDataTables: async () => {
