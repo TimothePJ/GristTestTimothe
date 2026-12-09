@@ -25,7 +25,7 @@ body {
     background-color: rgba(244, 247, 251, 0.94);
     padding: 12px 0 14px;
     display: grid;
-    grid-template-columns: 285px 350px 350px auto auto;
+    grid-template-columns: 285px 350px 350px auto auto auto;
     gap: 25px;
     align-items: end;
     z-index: 1000;
@@ -133,7 +133,8 @@ select:focus {
   padding-top: 30px;
 }
 
-#btn-print {
+#btn-print,
+#btn-export {
   height: 38px;
   padding: 0 16px;
   background-color: #004990;
@@ -146,10 +147,38 @@ select:focus {
   transition: background-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
 }
 
-#btn-print:hover {
+#btn-print:hover,
+#btn-export:hover:not(:disabled) {
   background-color: #ed1b2d;
   box-shadow: 0 6px 16px rgba(237, 27, 45, 0.22);
   transform: translateY(-1px);
+}
+
+/* « Exporter » : même bouton qu'« Imprimer » ; grisé pendant la préparation du fichier. */
+#btn-export {
+  white-space: nowrap;
+}
+
+#btn-export:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+/* Message de l'export sous le bouton, aligné à droite pour rester dans la fenêtre. */
+.export-status {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  width: max-content;
+  max-width: 320px;
+  font-size: 12px;
+  color: #004990;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.export-status.is-error {
+  color: #ed1b2d;
 }
 
 #btn-ajouter-docs {
@@ -172,10 +201,17 @@ select:focus {
   transform: translateY(-1px);
 }
 
-@media (max-width: 1180px) {
+@media (max-width: 1520px) {
   .sticky-container {
-    grid-template-columns: minmax(220px, 1fr) minmax(260px, 1.2fr) minmax(260px, 1.2fr) auto auto;
+    grid-template-columns: minmax(220px, 1fr) minmax(260px, 1.2fr) minmax(260px, 1.2fr) auto auto auto;
     gap: 16px;
+  }
+}
+
+/* Fenêtre moyenne : les listes rétrécissent pour que les trois boutons restent entiers. */
+@media (max-width: 1220px) {
+  .sticky-container {
+    grid-template-columns: minmax(130px, 1fr) minmax(150px, 1.2fr) minmax(150px, 1.2fr) auto auto auto;
   }
 }
 
@@ -202,8 +238,16 @@ select:focus {
     padding-top: 0;
   }
 
-  #btn-print {
+  #btn-print,
+  #btn-export {
     width: 100%;
+  }
+
+  .export-status {
+    position: static;
+    width: auto;
+    max-width: none;
+    margin-top: 4px;
   }
 }
 
