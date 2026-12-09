@@ -87,6 +87,15 @@
     <div class="dropdown-container print-container">
       <button id="btn-print">Imprimer</button>
     </div>
+    <div class="dropdown-container print-container">
+      <button
+        id="btn-export"
+        type="button"
+        title="Télécharger toute la liste de plans du projet (tous les types, toutes les zones) au format Excel"
+        data-service-context-navigation
+      >Exporter</button>
+      <span id="exportStatus" class="export-status" aria-live="polite"></span>
+    </div>
   </div>
 
   <div id="plans-output">
@@ -385,5 +394,7 @@
   </dialog>
 
   <script src="AjouterDocuments.js" defer></script>
+  <!-- Bouton « Exporter » (Excel) : module, exécuté après les scripts ci-dessus -->
+  <script type="module" src="listePlanExportButton.js"></script>
 </body>
 </html>
