@@ -255,6 +255,17 @@ const linkedDocs = (done, total) => Array.from({ length: total }, (_, i) => (
   planningDoc("Alpha", "NDC", "Z1", "", { Ligne_planning: i < done ? "12" : "" })
 ));
 
+// Prévisionnel : une personne pointe `total` mois, dont les `done` premiers étaient prévus.
+const SCALE_MONTHS = Array.from({ length: 24 }, (_, i) => [2024 + Math.floor(i / 12), (i % 12) + 1]);
+const forecastCase = (done, total) => ({
+  timeReal: SCALE_MONTHS.slice(0, total).map(([year, month]) => (
+    realTime("100", "Bob Durand", `${year}-${String(month).padStart(2, "0")}`)
+  )),
+  timeSegments: SCALE_MONTHS.slice(0, done).map(([year, month]) => (
+    segment("100", "Bob Durand", 2, { Mois: monthStart(year, month) })
+  )),
+});
+
 test("la note monte d'un point par tranche de 15 % et vaut 5/5 au-delà de 60 %", () => {
   const cases = [
     [0, 20, 0],
@@ -270,9 +281,48 @@ test("la note monte d'un point par tranche de 15 % et vaut 5/5 au-delà de 60 %"
     [20, 20, 5],
   ];
   for (const [done, total, note] of cases) {
+    const rows = build(forecastCase(done, total));
+    assert.deepEqual(part(rows, "100", "forecast"), { done, total }, `${done}/${total}`);
+    assert.equal(cell(rows, "100", "resources").note, note, `${done}/${total}`);
+  }
+});
+
+test("données d'entrée : la note vaut 5/5 au-delà de 50 %, un point par tranche de 12,5 % en dessous", () => {
+  const cases = [
+    [0, 40, 0],
+    [1, 40, 1],
+    [5, 40, 1], // 12,5 % pile
+    [6, 40, 2],
+    [10, 40, 2], // 25 % pile
+    [11, 40, 3],
+    [15, 40, 3], // 37,5 % pile
+    [16, 40, 4],
+    [20, 40, 4], // 50 % pile : ce n'est pas encore « plus de 50 % »
+    [21, 40, 5],
+    [40, 40, 5],
+  ];
+  for (const [done, total, note] of cases) {
     const rows = build({ references: references(done, total) });
     assert.equal(cell(rows, "100", "inputData").note, note, `${done}/${total}`);
   }
+});
+
+test("le barème à 50 % ne vaut que pour les données d'entrée", () => {
+  // Environ 55 % partout : 5/5 pour les données d'entrée, 4/5 pour le planning et le prévisionnel.
+  const rows = build({
+    references: references(11, 20),
+    listePlan: plans(11, 20),
+    planning: [
+      planningDoc("Alpha", "COFFRAGE", "", "1"),
+      ...Array.from({ length: 20 }, (_, i) => (
+        planningDoc("Alpha", "ARMATURES", "", i < 11 ? "1" : "", { Ligne_planning: i < 11 ? "9" : "" })
+      )),
+    ],
+    ...forecastCase(11, 20),
+  });
+  assert.equal(cell(rows, "100", "inputData").note, 5);
+  assert.equal(cell(rows, "100", "resources").note, 4);
+  assert.equal(cell(rows, "100", "planning").note, 4);
 });
 
 test("la couleur d'une case notée a un palier par note, de 0 à 5", () => {
@@ -302,8 +352,8 @@ test("l'état suit la note : pas utilisée à 0/5, utilisée à 5/5, en partie e
   );
   assert.equal(statusOf(0), "none");
   assert.equal(statusOf(1), "partial");
-  assert.equal(statusOf(12), "partial");
-  assert.equal(statusOf(13), "complete");
+  assert.equal(statusOf(10), "partial");
+  assert.equal(statusOf(11), "complete");
 });
 
 test("planning : la note vient de la moyenne des trois parts", () => {
@@ -773,7 +823,7 @@ test("l'aide d'une case rappelle son état, sa part d'utilisation et la règle d
   assert.ok(hint.includes(inputData.rule));
 });
 
-test("l'aide d'une case notée explique le barème, celle du budget n'en parle pas", () => {
+test("aucune aide ne dit à partir de quel pourcentage la note est maximale", () => {
   for (const key of SCORED_KEYS) {
     const column = feature(key);
     const scored = {
@@ -781,14 +831,17 @@ test("l'aide d'une case notée explique le barème, celle du budget n'en parle p
       note: 1,
       parts: column.parts.map((entry) => ({ key: entry.key, done: 1, total: 10 })),
     };
-    assert.match(dashboard.describeCell(column, scored).hint, /60 %/, key);
+    const { hint } = dashboard.describeCell(column, scored);
+    assert.doesNotMatch(hint, /60 %|50 %|tranche|au-delà/, key);
+    assert.ok(hint.includes(column.rule), key);
+    assert.doesNotMatch(column.rule, /60 %|50 %/, key);
   }
   const budget = feature("budget");
   const { hint } = dashboard.describeCell(budget, {
     status: "none",
     checks: [{ key: "integrated", done: false }, { key: "spread", done: false }],
   });
-  assert.doesNotMatch(hint, /60 %/);
+  assert.doesNotMatch(hint, /60 %|50 %/);
   assert.ok(hint.includes(budget.rule));
 });
 

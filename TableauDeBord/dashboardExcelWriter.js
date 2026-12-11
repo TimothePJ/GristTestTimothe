@@ -5,7 +5,7 @@
 //
 //   1   Tableau de bord Structure                             [logos]
 //   2   Utilisation des fonctions par projet
-//   3   Exporté le … · n projets · barème des notes
+//   3   Exporté le … · n projets
 //   4   (espace)
 //   5   N° projet | Projet | Données d'entrée | Planning … | Budget | Prévisionnel   ← les fonctions
 //   6             |        | Note | Références… | Note | Indices | …               ← leurs colonnes

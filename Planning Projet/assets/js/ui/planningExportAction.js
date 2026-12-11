@@ -105,9 +105,12 @@ export function downloadWorkbookBuffer(buffer, fileName, {
   setTimeoutRef(() => URLRef.revokeObjectURL(url), 1000);
 }
 
+// chooseOptions (facultatif) : posé avant l'export, par exemple une fenêtre de choix. Ce qu'il
+// renvoie est passé à collectModel ; null ou undefined annule l'export sans message.
 export function createPlanningExportAction({
   button = null,
   collectModel,
+  chooseOptions = null,
   setStatus = () => {},
   loadLibrary = loadExcelJs,
   loadLogos = loadPlanningExportLogos,
@@ -116,6 +119,7 @@ export function createPlanningExportAction({
   logError = console.error,
 } = {}) {
   let busy = false;
+  let choosing = false;
   const idleLabel = button?.textContent || "Exporter";
 
   function setBusy(nextBusy) {
@@ -128,10 +132,25 @@ export function createPlanningExportAction({
   }
 
   async function run() {
-    if (busy) return { ok: false, reason: "busy" };
+    if (busy || choosing) return { ok: false, reason: "busy" };
+    // Sans question, le bouton passe « Export… » dès le clic, sans attendre.
+    let options = {};
+    if (typeof chooseOptions === "function") {
+      choosing = true;
+      try {
+        options = await chooseOptions();
+      } catch (error) {
+        logError("Export Excel du planning impossible :", error);
+        setStatus(`Export Excel impossible : ${error?.message || error}`);
+        return { ok: false, error };
+      } finally {
+        choosing = false;
+      }
+      if (options == null) return { ok: false, reason: "cancelled" };
+    }
     setBusy(true);
     try {
-      const model = await collectModel();
+      const model = await collectModel(options);
       const [ExcelJS, logos] = await Promise.all([
         loadLibrary(),
         Promise.resolve().then(() => loadLogos()).catch((error) => {

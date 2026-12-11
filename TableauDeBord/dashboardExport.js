@@ -160,7 +160,6 @@ export function buildDashboardExportModel({
   const details = [
     `Exporté le ${formatFrenchDate(exportedAt)} à ${time}`,
     plural(projects.length, "projet", "projets"),
-    toText(core.NOTE_SCALE_HINT).replace(/\.$/, ""),
   ];
   const fileName = [title, formatIsoDay(exportedAt)].map(cleanFileNamePart).filter(Boolean).join(" - ");
 

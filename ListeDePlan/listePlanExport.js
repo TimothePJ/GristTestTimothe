@@ -1,6 +1,7 @@
 // Export Excel de la liste de plans : transforme les lignes ListePlan d'un projet en un modèle
 // de classeur — un onglet par type de document, chacun avec ses bandeaux de zone, ses documents
-// et une colonne par indice, comme les tableaux de l'écran (affichage.js). Module pur : aucune
+// et une colonne par indice (sauf si l'on exporte sans les indices), comme les tableaux de
+// l'écran (affichage.js). Module pur : aucune
 // dépendance au DOM ni à ExcelJS ; listePlanExcelWriter.js en fait le classeur.
 
 // Mêmes valeurs qu'affichage.js (INDICES, PREV_INDICE_VALUE, PREV_INDICE_LABEL) ; un test vérifie
@@ -225,9 +226,11 @@ function buildDocumentRow(doc, indices, toCalendarDate, counters) {
   };
 }
 
-function buildSheet(typeLabel, rows, toCalendarDate, takenSheetNames) {
+// Sans les indices, l'onglet ne garde que N° et Désignation : plus de dates, donc plus de case
+// rouge ni d'alerte.
+function buildSheet(typeLabel, rows, toCalendarDate, takenSheetNames, includeIndices) {
   const documents = groupDocuments(rows);
-  const indices = indicesForDocuments(documents);
+  const indices = includeIndices ? indicesForDocuments(documents) : [];
   const columns = [
     ...LISTE_PLAN_DOCUMENT_COLUMNS,
     ...indices.map((indice) => Object.freeze({
@@ -279,6 +282,7 @@ export function buildListePlanExportModel({
   serviceName = "",
   parseDate,
   exportedAt = new Date(),
+  includeIndices = true,
 } = {}) {
   if (typeof parseDate !== "function") {
     throw new Error("la lecture des dates est indisponible.");
@@ -297,7 +301,7 @@ export function buildListePlanExportModel({
   const takenSheetNames = new Set();
   const sheets = [...rowsByType.keys()]
     .sort((left, right) => compareText(left, right))
-    .map((type) => buildSheet(type, rowsByType.get(type), parseDate, takenSheetNames));
+    .map((type) => buildSheet(type, rowsByType.get(type), parseDate, takenSheetNames, includeIndices !== false));
 
   const service = toText(serviceName);
   const title = service ? `Liste de plans ${service}` : "Liste de plans";

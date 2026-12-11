@@ -1,6 +1,7 @@
 // Bouton « Exporter » de la liste de plans : télécharge en Excel tout le projet sélectionné (tous
 // les types, toutes les zones, quel que soit le filtre). Le chargement d'ExcelJS, les logos et le
 // téléchargement sont ceux de l'export de Planning Projet, pour un fichier de même allure.
+// Avant l'export, une fenêtre (#dlg-export-options) demande si le fichier montre les indices.
 //
 // Les lignes viennent de window.records et des fonctions d'affichage.js (script classique chargé
 // avant ce module) : l'export lit exactement ce que le widget affiche.
@@ -32,6 +33,7 @@ export function collectListePlanExportModel({
   windowRef = globalThis.window,
   documentRef = globalThis.document,
   now = () => new Date(),
+  includeIndices = true,
 } = {}) {
   const normalizeText = requireFunction(windowRef, "normalizeText");
   const getRecordProjectName = requireFunction(windowRef, "getRecordProjectName");
@@ -51,7 +53,51 @@ export function collectListePlanExportModel({
     serviceName: windowRef?.GristServiceContext?.getState?.()?.selectedService || "",
     parseDate,
     exportedAt: now(),
+    includeIndices,
   });
+}
+
+// Fenêtre « Exporter en Excel » : résout { includeIndices } quand on clique « Exporter », null
+// quand on annule (bouton « Annuler » ou Échap). Le choix reste coché pour l'export suivant.
+// Sans fenêtre utilisable, l'export garde les indices, comme avant cette question.
+export function askListePlanExportOptions(dialog) {
+  if (!dialog || typeof dialog.showModal !== "function") {
+    return Promise.resolve({ includeIndices: true });
+  }
+  return new Promise((resolve, reject) => {
+    const cancelButton = dialog.querySelector("#export-options-cancel");
+    const onCancelClick = () => dialog.close("cancel");
+    const cleanup = () => {
+      cancelButton?.removeEventListener("click", onCancelClick);
+      dialog.removeEventListener("close", onClose);
+    };
+    function onClose() {
+      cleanup();
+      // « Exporter » est le bouton d'envoi du formulaire (method="dialog") : il ferme la fenêtre
+      // avec sa valeur. Échap la ferme sans en changer la valeur, d'où la remise à zéro.
+      if (dialog.returnValue !== "export") {
+        resolve(null);
+        return;
+      }
+      const choice = dialog.querySelector('input[name="exportIndices"]:checked')?.value;
+      resolve({ includeIndices: choice !== "without" });
+    }
+    cancelButton?.addEventListener("click", onCancelClick);
+    dialog.addEventListener("close", onClose);
+    dialog.returnValue = "";
+    try {
+      dialog.showModal();
+    } catch (error) {
+      cleanup();
+      reject(error);
+      return;
+    }
+    dialog.querySelector('input[name="exportIndices"]:checked')?.focus?.();
+  });
+}
+
+function hasChosenProject(documentRef) {
+  return String(documentRef?.getElementById("projectDropdown")?.value ?? "").trim() !== "";
 }
 
 export function createListePlanStatus(element, {
@@ -81,13 +127,22 @@ export function bindListePlanExport({
   windowRef = globalThis.window,
   documentRef = globalThis.document,
   createAction = createPlanningExportAction,
+  askOptions = askListePlanExportOptions,
 } = {}) {
   const button = documentRef?.getElementById("btn-export");
   if (!button || button.dataset.exportBound === "true") return null;
   button.dataset.exportBound = "true";
   return createAction({
     button,
-    collectModel: async () => collectListePlanExportModel({ windowRef, documentRef }),
+    // Sans projet choisi, pas de question : l'export dit tout de suite pourquoi il ne part pas.
+    chooseOptions: async () => (hasChosenProject(documentRef)
+      ? askOptions(documentRef.getElementById("dlg-export-options"))
+      : {}),
+    collectModel: async (options) => collectListePlanExportModel({
+      windowRef,
+      documentRef,
+      includeIndices: options?.includeIndices !== false,
+    }),
     setStatus: createListePlanStatus(documentRef.getElementById("exportStatus")),
     buildWorkbook: buildListePlanWorkbook,
   });
