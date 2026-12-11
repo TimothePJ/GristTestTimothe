@@ -120,6 +120,25 @@
 
       <div class="print-options-scroll">
         <section class="print-options-section">
+          <h4 id="print-indices-title">Indices</h4>
+          <div class="export-options-choices print-indices-choices" role="radiogroup" aria-labelledby="print-indices-title">
+            <label class="export-option">
+              <input type="radio" name="printIndices" value="with" checked>
+              <span class="export-option-text">
+                <span class="export-option-title">Avec les indices</span>
+                <span class="export-option-detail">Une colonne par indice diffusé (les 6 derniers) avec sa date.</span>
+              </span>
+            </label>
+            <label class="export-option">
+              <input type="radio" name="printIndices" value="without">
+              <span class="export-option-text">
+                <span class="export-option-title">Sans les indices</span>
+                <span class="export-option-detail">Seulement le N° et la désignation des documents, zone par zone.</span>
+              </span>
+            </label>
+          </div>
+        </section>
+        <section class="print-options-section">
           <h4>Types de document</h4>
           <div id="printTypeOrderList" class="print-type-order-list"></div>
         </section>
