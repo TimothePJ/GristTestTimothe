@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Tableau de bord</title>
   <script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
-  <script src="../shared/service-context-core.js?v=20261209-tdb3"></script>
-  <script src="./dashboard-core.js?v=20261209-tdb3"></script>
-  <link rel="stylesheet" href="./style.css?v=20261209-tdb3">
+  <script src="../shared/service-context-core.js?v=20261211-tdb9"></script>
+  <script src="./dashboard-core.js?v=20261211-tdb9"></script>
+  <link rel="stylesheet" href="./style.css?v=20261211-tdb9">
 </head>
 <body>
   <main class="dashboard-app">
@@ -15,7 +15,7 @@
       <div>
         <p class="eyebrow">Administration Grist · Service Structure</p>
         <h1>Tableau de bord</h1>
-        <p class="hero-copy">Pour chaque projet, ce qui est renseigné dans chaque fonction.</p>
+        <p class="hero-copy">Pour chaque projet, une note sur 5 par fonction. Le budget se lit en fait / pas fait.</p>
       </div>
       <span id="status" class="status" role="status" aria-live="polite">Chargement…</span>
     </header>
@@ -28,15 +28,25 @@
         </label>
 
         <ul class="legend" aria-label="Légende des couleurs">
-          <li><span class="swatch is-complete"></span>Utilisée</li>
-          <li><span class="swatch is-partial"></span>En partie</li>
-          <li><span class="swatch is-none"></span>Pas utilisée</li>
+          <li><span class="swatch is-level-0"></span>0/5</li>
+          <li><span class="swatch is-level-1"></span>1/5</li>
+          <li><span class="swatch is-level-2"></span>2/5</li>
+          <li><span class="swatch is-level-3"></span>3/5</li>
+          <li><span class="swatch is-level-4"></span>4/5</li>
+          <li><span class="swatch is-level-5"></span>5/5 · plus de 60 %</li>
         </ul>
 
         <div class="toolbar-end">
           <span id="updated-at" class="updated-at"></span>
           <span id="project-count" class="count-pill"></span>
-          <button id="refresh-button" class="primary" type="button">Actualiser</button>
+          <button id="refresh-button" class="secondary" type="button">Actualiser</button>
+          <button
+            id="export-button"
+            class="primary export-button"
+            type="button"
+            title="Télécharger le tableau de bord de tous les projets au format Excel"
+          >Exporter</button>
+          <span id="export-status" class="export-status" aria-live="polite"></span>
         </div>
       </div>
 
@@ -56,6 +66,7 @@
       <p id="fatal-message"></p>
     </section>
   </main>
-  <script src="./app.js?v=20261209-tdb3"></script>
+  <script src="./app.js?v=20261211-tdb9"></script>
+  <script type="module" src="./dashboardExportButton.js?v=20261211-tdb9"></script>
 </body>
 </html>
