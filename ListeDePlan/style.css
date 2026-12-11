@@ -632,13 +632,16 @@ select:focus {
 /* =========================================================================
    Boite "Exporter en Excel" : meme habillage que "Preparer l'impression",
    avec deux choix (avec / sans les indices) a la place des listes.
+   Les cartes de choix servent aussi a "Preparer l'impression" (section
+   Indices) : leurs regles sont portees par .print-options-dialog, que les
+   deux boites partagent.
    ========================================================================= */
 
 .export-options-dialog {
   width: min(460px, calc(100vw - 32px));
 }
 
-.export-options-dialog .export-options-choices {
+.print-options-dialog .export-options-choices {
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -648,7 +651,14 @@ select:focus {
   border: 0;
 }
 
-.export-options-dialog .export-option {
+/* Dans "Preparer l'impression", les cartes suivent le titre de section
+   comme les listes des types et des zones. */
+.print-options-dialog .print-indices-choices {
+  margin-top: 10px;
+  padding: 0;
+}
+
+.print-options-dialog .export-option {
   display: grid;
   grid-template-columns: 18px minmax(0, 1fr);
   align-items: start;
@@ -664,17 +674,17 @@ select:focus {
   transition: background-color 130ms ease, border-color 130ms ease;
 }
 
-.export-options-dialog .export-option:hover {
+.print-options-dialog .export-option:hover {
   background: #f2f8ff;
 }
 
-.export-options-dialog .export-option:has(input:checked) {
+.print-options-dialog .export-option:has(input:checked) {
   border-color: #004990;
   background: #f2f8ff;
 }
 
 /* AjouterProjet.css met tous les champs des <dialog> en pleine largeur. */
-.export-options-dialog .export-option input[type="radio"] {
+.print-options-dialog .export-option input[type="radio"] {
   width: 15px;
   height: 15px;
   min-width: 0;
@@ -686,23 +696,36 @@ select:focus {
   cursor: pointer;
 }
 
-.export-options-dialog .export-option-text {
+.print-options-dialog .export-option-text {
   display: flex;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
 }
 
-.export-options-dialog .export-option-title {
+.print-options-dialog .export-option-title {
   color: #004990;
   font-size: 13.5px;
   font-weight: 700;
 }
 
-.export-options-dialog .export-option-detail {
+.print-options-dialog .export-option-detail {
   color: #6b7d91;
   font-size: 12.5px;
   line-height: 1.35;
+}
+
+/* "Avec les indices" dans un projet sans indice diffuse : visible mais
+   pas cochable. */
+.print-options-dialog .export-option:has(input:disabled) {
+  border-color: #e7eef6;
+  background: #ffffff;
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.print-options-dialog .export-option input[type="radio"]:disabled {
+  cursor: not-allowed;
 }
 
 .export-options-dialog #export-options-confirm {
@@ -718,7 +741,7 @@ select:focus {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .export-options-dialog .export-option {
+  .print-options-dialog .export-option {
     transition-duration: 0.01ms;
   }
 }
