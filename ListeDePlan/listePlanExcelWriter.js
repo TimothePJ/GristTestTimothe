@@ -24,6 +24,9 @@ export const LISTE_PLAN_EXCEL_LAYOUT = Object.freeze({
   frozenColumns: 2,
   logoHeightPx: 48,
   logoGapPx: 8,
+  // Largeur des colonnes vides qui portent les logos : celle d'une colonne d'indice, même dans
+  // un export sans les indices.
+  logoColumnWidth: 12,
   // Au-delà, le tableau passe en paysage (largeur des colonnes en pixels).
   portraitMaxWidthPx: 900,
 });
@@ -169,8 +172,9 @@ function writeDocumentRow(sheet, rowNumber, entry, columns) {
 // place mal un décalage à l'intérieur d'une colonne de largeur personnalisée). Un tableau étroit
 // (peu d'indices) reçoit des colonnes vides de la largeur des indices pour les porter.
 function placeLogos(workbook, sheet, columns, logos, imageIds) {
-  const { textBlockLastColumn, logoHeightPx, logoGapPx } = LISTE_PLAN_EXCEL_LAYOUT;
-  const fallbackWidth = columns[columns.length - 1]?.width ?? 12;
+  const {
+    textBlockLastColumn, logoHeightPx, logoGapPx, logoColumnWidth: fallbackWidth,
+  } = LISTE_PLAN_EXCEL_LAYOUT;
   const widthOf = (index) => columns[index]?.width ?? fallbackWidth;
 
   let cursor = 0;

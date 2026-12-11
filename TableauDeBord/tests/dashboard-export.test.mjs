@@ -89,13 +89,23 @@ test("le fichier porte le nom du tableau, le service et le jour de l'export", ()
   assert.equal(exported.exportedAt, EXPORTED_AT);
 });
 
-test("les détails donnent la date de l'export, le nombre de projets et le barème des notes", () => {
+test("les détails donnent la date de l'export et le nombre de projets, sans le barème des notes", () => {
   const { details } = model();
-  assert.equal(details[0], "Exporté le 11/12/2026 à 14:05");
-  assert.equal(details[1], "2 projets");
-  assert.match(details[2], /15 %/);
-  assert.match(details[2], /60 %/);
+  assert.deepEqual(details, ["Exporté le 11/12/2026 à 14:05", "2 projets"]);
   assert.equal(model({ rows: ROWS.slice(0, 1) }).details[1], "1 projet");
+});
+
+test("ni la page ni le fichier n'annoncent le pourcentage qui donne la note maximale", () => {
+  assert.doesNotMatch(read("index.html"), /\d+ ?%/);
+  const exported = model();
+  const texts = [
+    exported.title,
+    exported.subtitle,
+    ...exported.details,
+    ...exported.columns.map((column) => column.header),
+    ...exported.groups.map((group) => `${group.header} ${group.note}`),
+  ];
+  texts.forEach((text) => assert.doesNotMatch(text, /60 %|50 %/, text));
 });
 
 test("les colonnes suivent celles de l'écran : le projet, puis chaque fonction avec sa note et son détail", () => {

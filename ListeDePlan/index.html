@@ -135,6 +135,40 @@
     </form>
   </dialog>
 
+  <dialog id="dlg-export-options" class="print-options-dialog export-options-dialog" aria-labelledby="export-options-title">
+    <form method="dialog" class="dialog-body print-options-body">
+      <header class="print-options-header">
+        <h3 id="export-options-title">Exporter en Excel</h3>
+        <p class="print-options-intro">
+          Tout le projet, un onglet par type de document. Veux-tu y voir les indices ?
+        </p>
+      </header>
+
+      <fieldset class="export-options-choices">
+        <legend class="visually-hidden">Indices dans le fichier Excel</legend>
+        <label class="export-option">
+          <input type="radio" name="exportIndices" value="with" checked>
+          <span class="export-option-text">
+            <span class="export-option-title">Avec les indices</span>
+            <span class="export-option-detail">Une colonne par indice (0, A, B…) avec sa date de diffusion, comme à l'écran.</span>
+          </span>
+        </label>
+        <label class="export-option">
+          <input type="radio" name="exportIndices" value="without">
+          <span class="export-option-text">
+            <span class="export-option-title">Sans les indices</span>
+            <span class="export-option-detail">Seulement le N° et la désignation des documents, zone par zone.</span>
+          </span>
+        </label>
+      </fieldset>
+
+      <menu class="dialog-buttons print-options-actions">
+        <button type="button" id="export-options-cancel" class="cancel-button">Annuler</button>
+        <button type="submit" id="export-options-confirm" value="export">Exporter</button>
+      </menu>
+    </form>
+  </dialog>
+
   <dialog id="dlg-manage-zone" class="manage-zone-dialog">
     <div class="manage-zone-body">
       <div class="manage-zone-header">

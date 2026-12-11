@@ -37,7 +37,8 @@
   // Les colonnes du tableau, dans l'ordre d'affichage. `rule` explique la case
   // au survol. Une colonne notée (`parts`) reçoit une note sur 5 tirée de la
   // part renseignée de ses parts ; la colonne du budget (`checks`) se lit en
-  // fait / pas fait.
+  // fait / pas fait. `fullFrom` est la part renseignée au-delà de laquelle la
+  // note d'une colonne est maximale, quand ce n'est pas le seuil commun.
   // Pour une part : `label` la nomme quand sa colonne en compte plusieurs,
   // `unit` complète son compte quand elle est seule (« 3 / 8 plans datés »),
   // `emptyLabel` remplace le compte quand il n'y a rien à compter, `missUnit`
@@ -47,6 +48,7 @@
       key: "inputData",
       label: "Données d'entrée",
       rule: "Références du service Structure, pour les documents de coffrage uniquement et hors archives, qui sont reçues ou qui ont une échéance.",
+      fullFrom: 0.5,
       parts: [
         { key: "inputData", unit: "références renseignées", emptyLabel: "Aucune référence" },
       ],
@@ -124,16 +126,23 @@
   }
 
   const NOTE_MAX = 5;
-  // Part renseignée au-delà de laquelle la note gagne un point : un point par
-  // tranche de 15 %, et la note maximale au-dessus de 60 %.
-  const NOTE_STEPS = Object.freeze([0.15, 0.3, 0.45, 0.6]);
+  // Part renseignée au-delà de laquelle la note est maximale, quand la colonne
+  // n'a pas son propre seuil (`fullFrom`). Ces seuils servent au calcul et ne
+  // sont affichés nulle part.
+  const DEFAULT_FULL_FROM = 0.6;
   // Une moyenne de fractions peut tomber un cheveu au-dessus du palier qu'elle
   // vaut exactement : 60 % pile ne doit pas passer pour « plus de 60 % ».
   const ROUNDING_SLACK = 1e-9;
 
-  function noteOf(usage) {
+  // La note maximale au-delà du seuil ; en dessous, un point par quart du seuil
+  // (tranches de 15 % pour un seuil de 60 %, de 12,5 % pour un seuil de 50 %).
+  function noteOf(usage, fullFrom = DEFAULT_FULL_FROM) {
     if (!(usage > ROUNDING_SLACK)) return 0;
-    return 1 + NOTE_STEPS.filter((step) => usage > step + ROUNDING_SLACK).length;
+    const steps = Array.from(
+      { length: NOTE_MAX - 1 },
+      (_, index) => (fullFrom * (index + 1)) / (NOTE_MAX - 1)
+    );
+    return 1 + steps.filter((step) => usage > step + ROUNDING_SLACK).length;
   }
 
   // Part renseignée d'une colonne notée : la moyenne de ses parts. Une part
@@ -150,7 +159,7 @@
       const { done, total } = COUNTERS[part.key](data);
       return { key: part.key, done, total };
     });
-    const note = noteOf(usageOf(parts));
+    const note = noteOf(usageOf(parts), feature.fullFrom);
     let status = "partial";
     if (note === 0) status = "none";
     else if (note === NOTE_MAX) status = "complete";
@@ -437,8 +446,6 @@
     none: "Pas utilisée",
   });
 
-  const NOTE_SCALE_HINT = "Note : un point par tranche de 15 % d'utilisation, 5/5 au-delà de 60 %.";
-
   // Une part seule dans sa colonne s'écrit avec son unité (« 4 / 20 références
   // renseignées ») ; à plusieurs, chacune est nommée (« Indices », « 4 / 8 »).
   function describePart(part, count, alone) {
@@ -494,7 +501,7 @@
       lines: feature.parts.flatMap((part) => (
         describePartLines(part, countOf(part.key), feature.parts.length === 1)
       )),
-      hint: `${statusLabel}, ${usage} % d'utilisation — ${feature.rule} ${NOTE_SCALE_HINT}`,
+      hint: `${statusLabel}, ${usage} % d'utilisation — ${feature.rule}`,
     };
   }
 
@@ -590,7 +597,6 @@
     FEATURES,
     STATUS_LABELS,
     NOTE_MAX,
-    NOTE_SCALE_HINT,
     buildDashboardRows,
     filterDashboardRows,
     describeCell,

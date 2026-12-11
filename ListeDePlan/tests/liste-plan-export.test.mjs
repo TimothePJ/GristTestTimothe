@@ -13,6 +13,7 @@ import {
 } from "../listePlanExport.js";
 import { LISTE_PLAN_EXCEL_LAYOUT, buildListePlanWorkbook } from "../listePlanExcelWriter.js";
 import {
+  askListePlanExportOptions,
   bindListePlanExport,
   collectListePlanExportModel,
   createListePlanStatus,
@@ -268,6 +269,31 @@ test("le nom de fichier retire les caractères refusés par Windows", () => {
   assert.equal(result.fileName, "Liste de plans Structure - LOTS A-B - phase 2 - 2026-12-09.xlsx");
 });
 
+test("sans les indices : N° et Désignation seulement, mêmes zones et documents, aucune alerte", () => {
+  const records = [
+    row({ NumeroDocument: "1", Designation: "RDC", Type_document: "COFFRAGE", Zone: "Zone A", Indice: "0", DateDiffusion: "2026-01-15" }),
+    row({ NumeroDocument: "1", Designation: "RDC", Type_document: "COFFRAGE", Zone: "Zone A", Indice: "0", DateDiffusion: "2026-01-20" }),
+    row({ NumeroDocument: "1", Designation: "RDC", Type_document: "COFFRAGE", Zone: "Zone A", Indice: "B", DateDiffusion: "2026-03-01" }),
+    row({ NumeroDocument: "2", Designation: "R+1", Type_document: "COFFRAGE", Zone: "", Indice: PREV_INDICE_VALUE }),
+  ];
+  const withIndices = model(records);
+  const without = model(records, { includeIndices: false });
+  const [sheet] = without.sheets;
+  assert.deepEqual(headers(sheet), ["N° Document", "Désignation"]);
+  assert.deepEqual(sheet.rows.map((entry) => (entry.kind === "zone"
+    ? `zone:${entry.label}`
+    : entry.cells.map((cell) => cell.value).join("|"))), ["zone:Zone A", "1|RDC", "zone:Sans zone", "2|R+1"]);
+  assert.equal(sheet.missingCount, 0);
+  assert.equal(sheet.conflictCount, 0);
+  assert.equal(sheet.alert, "");
+  assert.deepEqual(sheet.details, withIndices.sheets[0].details);
+  assert.equal(without.documentCount, withIndices.documentCount);
+  assert.equal(without.fileName, withIndices.fileName);
+  // Par défaut, les indices restent.
+  assert.match(withIndices.sheets[0].alert, /Cases rouges/);
+  assert.deepEqual(headers(withIndices.sheets[0]), ["N° Document", "Désignation", PREV_INDICE_LABEL, "0", "A", "B"]);
+});
+
 // --- Classeur -------------------------------------------------------------------------------
 
 const LOGOS = [
@@ -388,6 +414,29 @@ test("logos après N° et Désignation, au bord des colonnes, une image par logo
   assert.equal(coffrage.getColumn(6).width, 12);
   assert.equal(coffrage.getColumn(7).width, 12);
   assert.equal(coffrage.getColumn(8).width, undefined);
+});
+
+test("classeur sans les indices : deux colonnes, logos sur des colonnes de la largeur d'un indice", () => {
+  const withoutIndices = model([
+    row({ NumeroDocument: "1", Designation: "RDC", Type_document: "COFFRAGE", Zone: "Zone A", Indice: "0", DateDiffusion: "2026-01-15" }),
+    row({ NumeroDocument: "1", Designation: "RDC", Type_document: "COFFRAGE", Zone: "Zone A", Indice: "A", DateDiffusion: "2026-01-20" }),
+  ], { includeIndices: false });
+  const workbook = buildListePlanWorkbook(createFakeExcelJs(), withoutIndices, { logos: LOGOS });
+  const [sheet] = workbook.worksheets;
+  assert.deepEqual(sheet.rowValues(6, 2), ["N° Document", "Désignation"]);
+  assert.equal(sheet.getCell(6, 3).value, null);
+  assert.equal(sheet.getCell(7, 1).value, "Zone A");
+  assert.ok(sheet.merges.some(([top, left, bottom, right]) =>
+    top === 7 && left === 1 && bottom === 7 && right === 2));
+  assert.equal(sheet.getCell(8, 1).value, 1);
+  assert.equal(sheet.getCell(8, 2).value, "RDC");
+  assert.equal(sheet.getCell(8, 3).value, null);
+  assert.equal(sheet.getRow(5).height, 6);
+  assert.equal(sheet.pageSetup.orientation, "portrait");
+  // Mêmes places de logos qu'avec des colonnes d'indice : C, E, G ; C à G larges de 12.
+  assert.deepEqual(sheet.images.map((image) => image.range.tl.col), [2, 4, 6]);
+  assert.deepEqual([3, 4, 5, 6, 7].map((col) => sheet.getColumn(col).width), [12, 12, 12, 12, 12]);
+  assert.equal(sheet.getColumn(8).width, undefined);
 });
 
 test("un logo illisible est laissé de côté sans décaler les autres", () => {
@@ -514,7 +563,138 @@ test("le bouton est branché une seule fois, sur l'export de Planning Projet ave
   assert.equal(calls[0].button, button);
   assert.equal(calls[0].buildWorkbook, buildListePlanWorkbook);
   assert.equal(typeof calls[0].collectModel, "function");
+  assert.equal(typeof calls[0].chooseOptions, "function");
   assert.equal(typeof calls[0].setStatus, "function");
+});
+
+// Une fenêtre <dialog> réduite à ce que la fenêtre d'export utilise. Comme le vrai navigateur,
+// close() sans valeur (Échap) laisse returnValue tel quel.
+function fakeExportDialog() {
+  const closeListeners = new Set();
+  const cancelListeners = new Set();
+  const radios = {
+    with: { value: "with", focused: false, focus() { this.focused = true; } },
+    without: { value: "without", focused: false, focus() { this.focused = true; } },
+  };
+  let checked = "with";
+  const cancelButton = {
+    addEventListener: (type, listener) => cancelListeners.add(listener),
+    removeEventListener: (type, listener) => cancelListeners.delete(listener),
+    click: () => [...cancelListeners].forEach((listener) => listener()),
+  };
+  return {
+    open: false,
+    returnValue: "",
+    openCount: 0,
+    radios,
+    cancelButton,
+    listenerCount: () => closeListeners.size + cancelListeners.size,
+    showModal() {
+      this.open = true;
+      this.openCount += 1;
+    },
+    close(value) {
+      if (!this.open) return;
+      this.open = false;
+      if (value !== undefined) this.returnValue = value;
+      [...closeListeners].forEach((listener) => listener());
+    },
+    addEventListener: (type, listener) => {
+      if (type === "close") closeListeners.add(listener);
+    },
+    removeEventListener: (type, listener) => {
+      if (type === "close") closeListeners.delete(listener);
+    },
+    querySelector(selector) {
+      if (selector === "#export-options-cancel") return cancelButton;
+      if (selector === 'input[name="exportIndices"]:checked') return radios[checked];
+      return null;
+    },
+    check(value) {
+      checked = value;
+    },
+    // « Exporter » : bouton d'envoi du formulaire method="dialog", de valeur « export ».
+    submit() {
+      this.close("export");
+    },
+  };
+}
+
+test("fenêtre d'export : « Exporter » rend le choix coché, avec les indices par défaut", async () => {
+  const dialog = fakeExportDialog();
+  const first = askListePlanExportOptions(dialog);
+  assert.equal(dialog.open, true);
+  assert.equal(dialog.radios.with.focused, true);
+  dialog.submit();
+  assert.deepEqual(await first, { includeIndices: true });
+
+  const second = askListePlanExportOptions(dialog);
+  dialog.check("without");
+  dialog.submit();
+  assert.deepEqual(await second, { includeIndices: false });
+  assert.equal(dialog.listenerCount(), 0);
+});
+
+test("fenêtre d'export : « Annuler » et Échap n'exportent rien, même après un export", async () => {
+  const dialog = fakeExportDialog();
+  const exported = askListePlanExportOptions(dialog);
+  dialog.submit();
+  await exported;
+
+  const cancelled = askListePlanExportOptions(dialog);
+  dialog.cancelButton.click();
+  assert.equal(dialog.open, false);
+  assert.equal(await cancelled, null);
+
+  // Échap ferme sans valeur : celle du dernier export ne doit pas resservir.
+  dialog.returnValue = "export";
+  const escaped = askListePlanExportOptions(dialog);
+  dialog.close();
+  assert.equal(await escaped, null);
+  assert.equal(dialog.listenerCount(), 0);
+});
+
+test("sans fenêtre utilisable, l'export garde les indices", async () => {
+  assert.deepEqual(await askListePlanExportOptions(null), { includeIndices: true });
+  assert.deepEqual(await askListePlanExportOptions({}), { includeIndices: true });
+});
+
+test("le bouton pose la question seulement si un projet est choisi, puis exporte selon la réponse", async () => {
+  const projectDropdown = { value: "HOTEL DIEU" };
+  const exportDialog = { id: "dlg-export-options" };
+  const documentRef = fakeDocument({
+    "btn-export": { dataset: {} },
+    exportStatus: fakeStatusElement(),
+    "dlg-export-options": exportDialog,
+    projectDropdown,
+  });
+  const asked = [];
+  let options;
+  bindListePlanExport({
+    windowRef: fakeWindow(),
+    documentRef,
+    createAction: (received) => {
+      options = received;
+      return { run: async () => {} };
+    },
+    askOptions: async (dialog) => {
+      asked.push(dialog);
+      return { includeIndices: false };
+    },
+  });
+  assert.deepEqual(await options.chooseOptions(), { includeIndices: false });
+  assert.deepEqual(asked, [exportDialog]);
+
+  const withoutIndices = await options.collectModel({ includeIndices: false });
+  assert.deepEqual(headers(withoutIndices.sheets[0]), ["N° Document", "Désignation"]);
+  const withIndices = await options.collectModel({});
+  assert.deepEqual(headers(withIndices.sheets[0]), ["N° Document", "Désignation", "0"]);
+
+  // Sans projet : pas de question, l'export dit tout de suite pourquoi il ne part pas.
+  projectDropdown.value = " ";
+  assert.deepEqual(await options.chooseOptions(), {});
+  assert.equal(asked.length, 1);
+  await assert.rejects(options.collectModel({}), /choisis d'abord un projet/);
 });
 
 // --- Page ---------------------------------------------------------------------------------
@@ -530,6 +710,22 @@ test("la page porte le bouton « Exporter » à côté d'« Imprimer » et charg
   assert.ok(toolbar.indexOf('id="btn-print"') < toolbar.indexOf('id="btn-export"'));
   assert.match(toolbar, /<span id="exportStatus" class="export-status" aria-live="polite"><\/span>/);
   assert.match(html, /<script type="module" src="listePlanExportButton\.js"><\/script>/);
+});
+
+test("la page porte la fenêtre d'export : avec / sans les indices, « Exporter » valide", () => {
+  const html = readFileSync(path.join(widgetDir, "index.html"), "utf8");
+  const match = /<dialog id="dlg-export-options"[\s\S]*?<\/dialog>/.exec(html);
+  assert.ok(match, "fenêtre #dlg-export-options absente");
+  const dialog = match[0];
+  assert.match(dialog, /<form method="dialog"/);
+  const radios = [...dialog.matchAll(/<input type="radio" name="exportIndices" value="(\w+)"( checked)?>/g)]
+    .map(([, value, checked]) => `${value}${checked ? "*" : ""}`);
+  assert.deepEqual(radios, ["with*", "without"]);
+  // Le seul bouton d'envoi est « Exporter » : Entrée exporte, « Annuler » ne fait que fermer.
+  const submits = [...dialog.matchAll(/<button type="submit"[^>]*>([^<]+)<\/button>/g)].map((m) => m[0]);
+  assert.equal(submits.length, 1);
+  assert.match(submits[0], /id="export-options-confirm" value="export">Exporter</);
+  assert.match(dialog, /<button type="button" id="export-options-cancel" class="cancel-button">Annuler<\/button>/);
 });
 
 test("le module de Planning Projet réutilisé existe à l'adresse importée", () => {
