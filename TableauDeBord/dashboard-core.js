@@ -1,6 +1,7 @@
 // Règles du tableau de bord : pour chaque projet et chaque fonction, combien
-// d'éléments sont renseignés sur combien d'attendus. Aucun accès à la page ici,
-// ce fichier se teste seul avec Node (tests/dashboard-core.test.cjs).
+// d'éléments sont renseignés sur combien d'attendus, et la note sur 5 (ou le
+// fait / pas fait du budget) qui en découle. Aucun accès à la page ici, ce
+// fichier se teste seul avec Node (tests/dashboard-core.test.cjs).
 (function initTableauDeBordCore(root, factory) {
   const isNodeModule = typeof module === "object" && module.exports;
   const core = isNodeModule
@@ -26,7 +27,6 @@
     listePlan: "ListePlan_NDC_COF",
     planning: "Planning_Projet",
     budget: "Budget",
-    projectTeam: core.PROJECT_TEAM_TABLE,
     timeSegments: "TimeSegment",
     timeReal: "TimeReal",
   });
@@ -34,64 +34,67 @@
     Object.keys(TABLES).filter((name) => name !== "team")
   );
 
-  // Les colonnes du tableau, dans l'ordre d'affichage. `unit` complète le
-  // compte (« 3 / 8 plans liés »), `emptyLabel` le remplace quand il n'y a rien
-  // à compter, `rule` explique la couleur au survol. `greenFrom` est la part
-  // renseignée à partir de laquelle la case est verte : la moitié, ou tout.
+  // Les colonnes du tableau, dans l'ordre d'affichage. `rule` explique la case
+  // au survol. Une colonne notée (`parts`) reçoit une note sur 5 tirée de la
+  // part renseignée de ses parts ; la colonne du budget (`checks`) se lit en
+  // fait / pas fait.
+  // Pour une part : `label` la nomme quand sa colonne en compte plusieurs,
+  // `unit` complète son compte quand elle est seule (« 3 / 8 plans datés »),
+  // `emptyLabel` remplace le compte quand il n'y a rien à compter, `missUnit`
+  // fait écrire à part ce qui manque (« 12 mois pointés sans prévisionnel »).
   const FEATURES = Object.freeze([
     {
       key: "inputData",
       label: "Données d'entrée",
-      unit: "références renseignées",
-      emptyLabel: "Aucune référence",
-      rule: "Références des documents de coffrage, hors archives, qui sont reçues ou qui ont une échéance.",
-      greenFrom: 0.5,
+      rule: "Références du service Structure, pour les documents de coffrage uniquement et hors archives, qui sont reçues ou qui ont une échéance.",
+      parts: [
+        { key: "inputData", unit: "références renseignées", emptyLabel: "Aucune référence" },
+      ],
     },
     {
-      key: "planIndices",
-      label: "Indices liste de plans",
-      unit: "plans datés",
-      emptyLabel: "Aucun plan",
-      rule: "Plans de la liste qui ont au moins un indice daté, « Prev 0 » compris.",
-      greenFrom: 0.5,
-    },
-    {
-      key: "planningBuild",
-      label: "Construction planning",
-      unit: "armatures liées",
-      emptyLabel: "Aucune armature",
-      rule: "Plans d'armatures rattachés à un coffrage : même zone et même groupe.",
-      greenFrom: 0.5,
-    },
-    {
-      key: "msProjectLink",
-      label: "Liaison MS Project",
-      unit: "plans liés",
-      emptyLabel: "Aucun plan",
-      rule: "Plans du planning liés à une tâche MS Project. Le coffrage d'un groupe qui a des armatures n'est pas compté : ce sont elles qui portent le lien.",
-      greenFrom: 0.5,
+      key: "planning",
+      label: "Planning",
+      rule: "Moyenne de trois parts. Indices : plans de la liste qui ont au moins un indice daté, « Prev 0 » compris. Armatures liées : plans d'armatures rattachés à un coffrage, même zone et même groupe. MS Project : plans du planning liés à une tâche MS Project (le coffrage d'un groupe qui a des armatures n'est pas compté, ce sont elles qui portent le lien). Une part sans rien à compter vaut zéro.",
+      parts: [
+        { key: "planIndices", label: "Indices", emptyLabel: "aucun plan" },
+        { key: "planningBuild", label: "Armatures liées", emptyLabel: "aucune armature" },
+        { key: "msProjectLink", label: "MS Project", emptyLabel: "aucun plan" },
+      ],
     },
     {
       key: "budget",
       label: "Budget",
-      unit: "chapitres chiffrés",
-      emptyLabel: "Aucun budget",
-      rule: "Chapitres du budget qui ont un montant.",
-      greenFrom: 1,
+      rule: "Intégré : un montant est saisi pour le projet. Ventilé : ce montant est réparti sur au moins deux chapitres.",
+      checks: [
+        { key: "integrated", label: "Intégré" },
+        { key: "spread", label: "Ventilé" },
+      ],
     },
     {
-      key: "forecast",
-      label: "Planning prévisionnel",
-      unit: "mois pointés prévus",
-      emptyLabel: "Ni pointage ni équipe",
-      rule: "Mois pointés par chaque personne (temps réel) pour lesquels elle avait aussi de la charge prévisionnelle. Tant que le projet n'a aucun pointage, la case compte les personnes de l'équipe qui ont de la charge prévue.",
-      greenFrom: 0.5,
+      key: "resources",
+      label: "Prévisionnel",
+      rule: "Charge prévisionnelle des collaborateurs. Chaque mois où une personne est prévue ou a pointé (temps réel) sur le projet compte une fois ; il est couvert quand elle a de la charge prévue ce mois-là, même s'il n'est pas encore pointé. Un mois pointé sans charge prévue fait baisser la note.",
+      parts: [
+        {
+          key: "forecast",
+          unit: "mois prévus",
+          missUnit: { one: "mois pointé sans prévisionnel", many: "mois pointés sans prévisionnel" },
+          emptyLabel: "Ni prévisionnel ni pointage",
+        },
+      ],
     },
   ].map((feature) => Object.freeze(feature)));
 
   const text = core.toText;
   // Clé de comparaison : sans accents, sans casse, espaces réduits.
   const lookupKey = core.normalizeProjectNameKey;
+
+  // Projets d'essai du document, à ne pas montrer dans le tableau. Le nom
+  // entier doit correspondre, sans tenir compte des accents ni de la casse.
+  const HIDDEN_PROJECT_KEYS = new Set(["Test Synthese"].map(lookupKey));
+  const isHiddenProject = (project) => (
+    project.names.some((name) => HIDDEN_PROJECT_KEYS.has(lookupKey(name)))
+  );
 
   // Valeurs posées à la création d'une référence, tant que rien n'est reçu.
   const PLACEHOLDER_REFERENCES = new Set(["", "_", "-"]);
@@ -120,15 +123,48 @@
     return raw && Number.isFinite(parsed) ? parsed : 0;
   }
 
-  // Rouge quand rien n'est renseigné (ou qu'il n'y a rien à compter), vert à
-  // partir du seuil de la colonne, orange entre les deux. Un compte porte sa
-  // propre unité quand il ne compte pas la même chose que le reste de sa
-  // colonne ; une case vide n'en a pas besoin.
-  function toCell({ done, total, unit }, greenFrom) {
+  const NOTE_MAX = 5;
+  // Part renseignée au-delà de laquelle la note gagne un point : un point par
+  // tranche de 15 %, et la note maximale au-dessus de 60 %.
+  const NOTE_STEPS = Object.freeze([0.15, 0.3, 0.45, 0.6]);
+  // Une moyenne de fractions peut tomber un cheveu au-dessus du palier qu'elle
+  // vaut exactement : 60 % pile ne doit pas passer pour « plus de 60 % ».
+  const ROUNDING_SLACK = 1e-9;
+
+  function noteOf(usage) {
+    if (!(usage > ROUNDING_SLACK)) return 0;
+    return 1 + NOTE_STEPS.filter((step) => usage > step + ROUNDING_SLACK).length;
+  }
+
+  // Part renseignée d'une colonne notée : la moyenne de ses parts. Une part
+  // sans rien à compter vaut zéro, la fonction n'est pas utilisée.
+  function usageOf(parts) {
+    if (!parts.length) return 0;
+    const ratios = parts.map((part) => (part.total ? part.done / part.total : 0));
+    return ratios.reduce((sum, ratio) => sum + ratio, 0) / parts.length;
+  }
+
+  // Pas utilisée à 0/5, utilisée à la note maximale, en partie entre les deux.
+  function scoreCell(feature, data) {
+    const parts = feature.parts.map((part) => {
+      const { done, total } = COUNTERS[part.key](data);
+      return { key: part.key, done, total };
+    });
+    const note = noteOf(usageOf(parts));
     let status = "partial";
-    if (!total || !done) status = "none";
-    else if (done >= total * greenFrom) status = "complete";
-    return unit && total ? { status, done, total, unit } : { status, done, total };
+    if (note === 0) status = "none";
+    else if (note === NOTE_MAX) status = "complete";
+    return { status, note, parts };
+  }
+
+  // Pas utilisée quand rien n'est fait, utilisée quand tout l'est, en partie sinon.
+  function checksCell(feature, data) {
+    const results = CHECKERS[feature.key](data);
+    const checks = feature.checks.map((check) => ({ key: check.key, done: results[check.key] }));
+    let status = "partial";
+    if (checks.every((check) => !check.done)) status = "none";
+    else if (checks.every((check) => check.done)) status = "complete";
+    return { status, checks };
   }
 
   function tally(items, isDone) {
@@ -265,8 +301,13 @@
 
   // --- Budget ---------------------------------------------------------------
 
-  function countBudget({ budget }) {
-    return tally(budget, (row) => toNumber(row.Amount) > 0);
+  // Intégré : le projet a un montant saisi. Ventilé : ce montant est réparti
+  // sur au moins deux chapitres, et non posé d'un bloc sur une seule ligne.
+  function checkBudget({ budget }) {
+    const fundedChapters = new Set(budget
+      .filter((row) => toNumber(row.Amount) > 0)
+      .map((row) => lookupKey(row.Chapter)));
+    return { integrated: fundedChapters.size > 0, spread: fundedChapters.size > 1 };
   }
 
   // --- Planning prévisionnel ------------------------------------------------
@@ -302,42 +343,42 @@
   // Une personne un mois donné : l'unité commune au pointage et au prévisionnel.
   const personMonthKey = (person, month) => (person && month ? JSON.stringify([person, month]) : "");
 
-  // Le prévisionnel se juge face au vrai pointage : chaque mois où une personne
-  // a pointé sur le projet devait avoir de la charge prévue pour elle. Tant
-  // qu'il n'y a aucun pointage, il reste à dire si l'équipe a de la charge.
-  function countForecast({ team, segments, realTime }) {
-    const forecasts = segments.filter(isForecastSegment);
-    const clocked = new Set(realTime
+  // Le prévisionnel se juge face au vrai pointage. Chaque mois où une personne
+  // est prévue ou a pointé sur le projet compte une fois ; il est couvert quand
+  // elle a de la charge prévue ce mois-là. Un mois prévu pas encore pointé (un
+  // mois à venir) est donc couvert, et un mois pointé sans rien de prévu fait
+  // baisser la part.
+  function countForecast({ segments, realTime }) {
+    // `Mois` fait foi ; `Start_At` reste lu pour les segments d'avant le passage au mois.
+    const planned = new Set(segments
+      .filter(isForecastSegment)
+      .map((row) => personMonthKey(personKey(row), monthKeyOf(row.Mois) || monthKeyOf(row.Start_At)))
+      .filter(Boolean));
+    const clocked = realTime
       .filter((row) => toNumber(row.Allocation_Days) > 0)
       .map((row) => personMonthKey(personKey(row), monthKeyOf(row.Mois)))
-      .filter(Boolean));
-    if (clocked.size) {
-      // `Mois` fait foi ; `Start_At` reste lu pour les segments d'avant le passage au mois.
-      const planned = new Set(forecasts.map((row) => (
-        personMonthKey(personKey(row), monthKeyOf(row.Mois) || monthKeyOf(row.Start_At))
-      )));
-      return tally([...clocked], (key) => planned.has(key));
-    }
-    const peopleOf = (rows) => new Set(rows.map(personKey).filter(Boolean));
-    const plannedPeople = peopleOf(forecasts);
-    return {
-      ...tally([...peopleOf(team)], (person) => plannedPeople.has(person)),
-      unit: "personnes planifiées",
-    };
+      .filter(Boolean);
+    const expected = new Set([...planned, ...clocked]);
+    return { done: planned.size, total: expected.size };
   }
 
+  // Le compte de chaque part d'une colonne notée, par clé de part.
   const COUNTERS = Object.freeze({
     inputData: countInputData,
     planIndices: countPlanIndices,
     planningBuild: countPlanningBuild,
     msProjectLink: countMsProjectLinks,
-    budget: countBudget,
     forecast: countForecast,
+  });
+  // Les indications fait / pas fait d'une colonne, par clé de colonne.
+  const CHECKERS = Object.freeze({
+    budget: checkBudget,
   });
 
   // `tables` porte les tables brutes de Grist, sous les mêmes noms que TABLES.
   function buildDashboardRows(tables = {}) {
-    const projects = core.groupProjectsByNumber(tables.projects);
+    const projects = core.groupProjectsByNumber(tables.projects)
+      .filter((project) => !isHiddenProject(project));
     const index = createProjectIndex(projects);
     const groupByName = (name) => groupByProject(
       serviceRows(tables[name]),
@@ -352,7 +393,6 @@
       plans: groupByName("listePlan"),
       planning: groupByName("planning"),
       budget: groupByNumber("budget"),
-      team: groupByNumber("projectTeam"),
       segments: groupByNumber("timeSegments"),
       realTime: groupByNumber("timeReal"),
     };
@@ -364,7 +404,6 @@
         plans: rowsOf("plans"),
         documents: planningDocuments(rowsOf("planning")),
         budget: rowsOf("budget"),
-        team: rowsOf("team"),
         segments: rowsOf("segments"),
         realTime: rowsOf("realTime"),
       };
@@ -375,7 +414,7 @@
         cells: Object.fromEntries(
           FEATURES.map((feature) => [
             feature.key,
-            toCell(COUNTERS[feature.key](data), feature.greenFrom),
+            feature.checks ? checksCell(feature, data) : scoreCell(feature, data),
           ])
         ),
       };
@@ -398,24 +437,64 @@
     none: "Pas utilisée",
   });
 
-  function describeGreenThreshold(feature) {
-    return feature.greenFrom < 1
-      ? `Vert à partir de ${Math.round(feature.greenFrom * 100)} %.`
-      : "Vert quand tout est renseigné.";
+  const NOTE_SCALE_HINT = "Note : un point par tranche de 15 % d'utilisation, 5/5 au-delà de 60 %.";
+
+  // Une part seule dans sa colonne s'écrit avec son unité (« 4 / 20 références
+  // renseignées ») ; à plusieurs, chacune est nommée (« Indices », « 4 / 8 »).
+  function describePart(part, count, alone) {
+    const filled = count.total ? `${count.done} / ${count.total}` : "";
+    if (alone) {
+      const value = filled ? `${filled} ${part.unit}` : part.emptyLabel;
+      return { label: "", value, tone: "" };
+    }
+    return { label: part.label, value: filled || part.emptyLabel, tone: "" };
   }
 
-  // Ce que la page écrit dans une case : la couleur seule ne suffit pas, le
-  // compte dit pourquoi la case a cette couleur.
+  // Les lignes d'une part : son compte, puis ce qui manque quand la part le nomme.
+  function describePartLines(part, count, alone) {
+    const lines = [describePart(part, count, alone)];
+    const missing = count.total - count.done;
+    if (part.missUnit && missing > 0) {
+      const unit = missing > 1 ? part.missUnit.many : part.missUnit.one;
+      lines.push({ label: "", value: `${missing} ${unit}`, tone: "" });
+    }
+    return lines;
+  }
+
+  function describeCheck(check, done) {
+    return { label: check.label, value: done ? "Fait" : "Pas fait", tone: done ? "done" : "missing" };
+  }
+
+  // La couleur d'une case : un palier par note, du rouge (0) au vert (5). Une
+  // case en fait / pas fait prend sur la même échelle le rouge, l'orange ou le vert.
+  const CHECKS_LEVELS = Object.freeze({ none: 0, partial: 2, complete: NOTE_MAX });
+
+  // Ce que la page écrit dans une case : la couleur seule ne suffit pas, la
+  // note (ou le fait / pas fait) et les comptes disent pourquoi elle a cette couleur.
   function describeCell(feature, cell) {
     const statusLabel = STATUS_LABELS[cell.status];
-    const count = cell.total ? `${cell.done} / ${cell.total}` : "—";
-    const caption = cell.total ? cell.unit || feature.unit : feature.emptyLabel;
+    if (feature.checks) {
+      const isDone = (key) => cell.checks.some((check) => check.key === key && check.done);
+      return {
+        status: cell.status,
+        statusLabel,
+        level: CHECKS_LEVELS[cell.status],
+        note: "",
+        lines: feature.checks.map((check) => describeCheck(check, isDone(check.key))),
+        hint: `${statusLabel} — ${feature.rule}`,
+      };
+    }
+    const countOf = (key) => cell.parts.find((part) => part.key === key) || { done: 0, total: 0 };
+    const usage = Math.round(usageOf(cell.parts) * 100);
     return {
       status: cell.status,
       statusLabel,
-      count,
-      caption,
-      hint: `${statusLabel} — ${feature.rule} ${describeGreenThreshold(feature)}`,
+      level: cell.note,
+      note: `${cell.note}/${NOTE_MAX}`,
+      lines: feature.parts.flatMap((part) => (
+        describePartLines(part, countOf(part.key), feature.parts.length === 1)
+      )),
+      hint: `${statusLabel}, ${usage} % d'utilisation — ${feature.rule} ${NOTE_SCALE_HINT}`,
     };
   }
 
@@ -510,6 +589,8 @@
     TABLES,
     FEATURES,
     STATUS_LABELS,
+    NOTE_MAX,
+    NOTE_SCALE_HINT,
     buildDashboardRows,
     filterDashboardRows,
     describeCell,

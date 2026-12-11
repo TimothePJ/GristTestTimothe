@@ -78,15 +78,22 @@
     return header;
   }
 
+  // Une ligne de détail sous la note : un compte seul, ou un nom suivi de sa
+  // valeur (« Indices », « 4 / 8 » ; « Intégré », « Fait »).
+  function createCellLine(line) {
+    const node = element("span", `cell-line${line.label ? " has-label" : ""}`);
+    if (line.label) node.append(element("span", "cell-line-label", line.label));
+    node.append(element("span", `cell-line-value${line.tone ? ` is-${line.tone}` : ""}`, line.value));
+    return node;
+  }
+
   function createFeatureCell(feature, cell) {
     const view = dashboard.describeCell(feature, cell);
-    const node = element("td", `cell is-${view.status}`);
+    const node = element("td", `cell is-level-${view.level}${view.note ? " has-note" : ""}`);
     node.title = view.hint;
-    node.append(
-      element("span", "visually-hidden", `${view.statusLabel} : `),
-      element("span", "cell-count", view.count),
-      element("span", "cell-caption", view.caption)
-    );
+    node.append(element("span", "visually-hidden", `${view.statusLabel} : `));
+    if (view.note) node.append(element("span", "cell-note", view.note));
+    node.append(...view.lines.map(createCellLine));
     return node;
   }
 

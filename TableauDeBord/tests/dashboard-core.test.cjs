@@ -24,16 +24,24 @@ const NO_DATA = {
   timeReal: [],
 };
 // Écrites à la main : une liste tirée du code testé laisserait passer une liste vide.
-const FEATURE_KEYS = [
-  "inputData",
-  "planIndices",
-  "planningBuild",
-  "msProjectLink",
-  "budget",
-  "forecast",
-];
+const FEATURE_KEYS = ["inputData", "planning", "budget", "resources"];
+// Les colonnes qui reçoivent une note sur 5 ; le budget se lit en fait / pas fait.
+const SCORED_KEYS = ["inputData", "planning", "resources"];
 const build = (tables = {}) => dashboard.buildDashboardRows({ ...NO_DATA, ...tables });
 const cell = (rows, number, key) => rows.find((row) => row.number === number).cells[key];
+// Le compte d'une part (« 3 renseignés sur 8 »), quelle que soit la colonne qui la porte.
+const part = (rows, number, key) => {
+  const cells = Object.values(rows.find((row) => row.number === number).cells);
+  const found = cells.flatMap((candidate) => candidate.parts || []).find((candidate) => candidate.key === key);
+  assert.ok(found, `part inconnue : ${key}`);
+  const { key: ignored, ...count } = found;
+  return count;
+};
+// Les deux indications du budget, sous la forme { integrated, spread }.
+const budgetChecks = (rows, number) => Object.fromEntries(
+  cell(rows, number, "budget").checks.map((check) => [check.key, check.done])
+);
+const feature = (key) => dashboard.FEATURES.find((candidate) => candidate.key === key);
 
 // Ligne References2 telle que la création de projet la pose : en attente, rien de saisi.
 let nextId = 1;
@@ -83,10 +91,11 @@ const planningDoc = (NomProjet, Type_doc, Zone, Groupe, fields = {}) => ({
   Service: "Structure",
   ...fields,
 });
+// Comme dans le document, chaque ligne de budget est un chapitre à part.
 const budgetLine = (NumeroProjet, Amount, fields = {}) => ({
   id: nextId++,
   NumeroProjet,
-  Chapter: "01-Analyse Dossier-Organisation",
+  Chapter: `Chapitre ${nextId}`,
   Amount,
   Service: "Structure",
   ...fields,
@@ -127,13 +136,11 @@ const realTime = (NumeroProjet, Name, Mois, Allocation_Days = 5, fields = {}) =>
 const monthStart = (year, month) => Math.floor(new Date(year, month - 1, 1).getTime() / 1000);
 
 test("les fonctions sortent dans l'ordre demandé", () => {
-  assert.deepEqual(dashboard.FEATURES.map((feature) => feature.label), [
+  assert.deepEqual(dashboard.FEATURES.map((column) => column.label), [
     "Données d'entrée",
-    "Indices liste de plans",
-    "Construction planning",
-    "Liaison MS Project",
+    "Planning",
     "Budget",
-    "Planning prévisionnel",
+    "Prévisionnel",
   ]);
 });
 
@@ -146,16 +153,45 @@ test("un projet à plusieurs noms donne une seule ligne, triée par numéro", ()
   assert.deepEqual(rows[0].names, ["Alpha", "Alpha Alias"]);
 });
 
+test("le projet d'essai « Test Synthese » n'est pas dans le tableau", () => {
+  const rows = build({
+    projects: [
+      ...PROJECTS,
+      { id: 30, Numero_de_projet: "300", Nom_de_projet: "Test Synthese" },
+      { id: 31, Numero_de_projet: "301", Nom_de_projet: "  test  SYNTHÈSE " },
+      // Un vrai projet dont le nom commence pareil reste affiché.
+      { id: 32, Numero_de_projet: "302", Nom_de_projet: "Test Synthese Lyon" },
+    ],
+  });
+  assert.deepEqual(rows.map((row) => row.number), ["100", "200", "302"]);
+});
+
 test("un projet sans aucune donnée est « non utilisé » sur chaque fonction", () => {
   const rows = build();
   for (const key of FEATURE_KEYS) {
-    assert.deepEqual(cell(rows, "200", key), { status: "none", done: 0, total: 0 }, key);
+    assert.equal(cell(rows, "200", key).status, "none", key);
   }
+  for (const key of SCORED_KEYS) {
+    assert.equal(cell(rows, "200", key).note, 0, key);
+  }
+  for (const key of ["inputData", "planIndices", "planningBuild", "msProjectLink", "forecast"]) {
+    assert.deepEqual(part(rows, "200", key), { done: 0, total: 0 }, key);
+  }
+  assert.deepEqual(budgetChecks(rows, "200"), { integrated: false, spread: false });
 });
 
 test("chaque colonne annoncée a sa case sur chaque projet", () => {
-  assert.deepEqual(dashboard.FEATURES.map((feature) => feature.key), FEATURE_KEYS);
+  assert.deepEqual(dashboard.FEATURES.map((column) => column.key), FEATURE_KEYS);
   assert.deepEqual(Object.keys(build()[0].cells), FEATURE_KEYS);
+});
+
+test("la colonne Planning réunit les indices, les armatures liées et le lien MS Project", () => {
+  const planning = cell(build(), "100", "planning");
+  assert.deepEqual(planning.parts.map((entry) => entry.key), [
+    "planIndices",
+    "planningBuild",
+    "msProjectLink",
+  ]);
 });
 
 test("données d'entrée : une référence compte dès qu'elle est reçue ou a une échéance", () => {
@@ -173,11 +209,7 @@ test("données d'entrée : une référence compte dès qu'elle est reçue ou a u
   ];
   for (const [label, fields, done] of cases) {
     const rows = build({ references: [reference("Alpha", fields)] });
-    assert.deepEqual(
-      cell(rows, "100", "inputData"),
-      { status: done ? "complete" : "none", done, total: 1 },
-      label
-    );
+    assert.deepEqual(part(rows, "100", "inputData"), { done, total: 1 }, label);
   }
 });
 
@@ -193,8 +225,8 @@ test("données d'entrée : seules les références Structure non archivées du p
       reference("Beta", {}),
     ],
   });
-  assert.deepEqual(cell(rows, "100", "inputData"), { status: "complete", done: 2, total: 3 });
-  assert.deepEqual(cell(rows, "200", "inputData"), { status: "none", done: 0, total: 1 });
+  assert.deepEqual(part(rows, "100", "inputData"), { done: 2, total: 3 });
+  assert.deepEqual(part(rows, "200", "inputData"), { done: 0, total: 1 });
 });
 
 test("données d'entrée : seules les références des documents de coffrage comptent", () => {
@@ -207,56 +239,107 @@ test("données d'entrée : seules les références des documents de coffrage com
       reference("Alpha", { Type_document: "", Recu: JAN_2026 }),
     ],
   });
-  assert.deepEqual(cell(rows, "100", "inputData"), { status: "none", done: 0, total: 2 });
+  assert.deepEqual(part(rows, "100", "inputData"), { done: 0, total: 2 });
 });
 
-test("la moitié renseignée suffit pour le vert, sauf pour le budget qui doit être complet", () => {
-  // Pour chaque fonction : `done` éléments renseignés sur `total`.
-  const fixtures = {
-    inputData: (done, total) => ({
-      references: Array.from({ length: total }, (_, i) => (
-        reference("Alpha", i < done ? { Recu: JAN_2026 } : {})
-      )),
-    }),
-    planIndices: (done, total) => ({
-      listePlan: Array.from({ length: total }, (_, i) => (
-        plan("Alpha", String(i + 1), i < done ? { Indice: "0", DateDiffusion: JAN_2026 } : {})
-      )),
-    }),
-    planningBuild: (done, total) => ({
-      planning: [
-        planningDoc("Alpha", "COFFRAGE", "Z1", "1"),
-        ...Array.from({ length: total }, (_, i) => (
-          planningDoc("Alpha", "ARMATURES", "Z1", i < done ? "1" : "")
-        )),
-      ],
-    }),
-    msProjectLink: (done, total) => ({
-      planning: Array.from({ length: total }, (_, i) => (
-        planningDoc("Alpha", "NDC", "Z1", "", { Ligne_planning: i < done ? "12" : "" })
-      )),
-    }),
-    budget: (done, total) => ({
-      budget: Array.from({ length: total }, (_, i) => budgetLine("100", i < done ? 100 : 0)),
-    }),
-  };
+// `done` références de coffrage renseignées sur `total`.
+const references = (done, total) => Array.from({ length: total }, (_, i) => (
+  reference("Alpha", i < done ? { Recu: JAN_2026 } : {})
+));
+// Liste de plans : `done` plans datés sur `total`.
+const plans = (done, total) => Array.from({ length: total }, (_, i) => (
+  plan("Alpha", String(i + 1), i < done ? { Indice: "0", DateDiffusion: JAN_2026 } : {})
+));
+// Planning sans armature : `done` documents liés à MS Project sur `total`.
+const linkedDocs = (done, total) => Array.from({ length: total }, (_, i) => (
+  planningDoc("Alpha", "NDC", "Z1", "", { Ligne_planning: i < done ? "12" : "" })
+));
+
+test("la note monte d'un point par tranche de 15 % et vaut 5/5 au-delà de 60 %", () => {
   const cases = [
-    ["inputData", 1, 2, "complete"],
-    ["inputData", 1, 3, "partial"],
-    ["planIndices", 1, 2, "complete"],
-    ["planIndices", 1, 3, "partial"],
-    ["planningBuild", 1, 2, "complete"],
-    ["planningBuild", 1, 3, "partial"],
-    ["msProjectLink", 1, 2, "complete"],
-    ["msProjectLink", 1, 3, "partial"],
-    ["budget", 1, 2, "partial"],
-    ["budget", 3, 4, "partial"],
-    ["budget", 2, 2, "complete"],
+    [0, 20, 0],
+    [1, 20, 1],
+    [3, 20, 1], // 15 % pile
+    [4, 20, 2],
+    [6, 20, 2], // 30 % pile
+    [7, 20, 3],
+    [9, 20, 3], // 45 % pile
+    [10, 20, 4],
+    [12, 20, 4], // 60 % pile : ce n'est pas encore « plus de 60 % »
+    [13, 20, 5],
+    [20, 20, 5],
   ];
-  for (const [key, done, total, status] of cases) {
-    const rows = build(fixtures[key](done, total));
-    assert.deepEqual(cell(rows, "100", key), { status, done, total }, `${key} ${done}/${total}`);
+  for (const [done, total, note] of cases) {
+    const rows = build({ references: references(done, total) });
+    assert.equal(cell(rows, "100", "inputData").note, note, `${done}/${total}`);
   }
+});
+
+test("la couleur d'une case notée a un palier par note, de 0 à 5", () => {
+  for (const note of [0, 1, 2, 3, 4, 5]) {
+    const view = dashboard.describeCell(feature("inputData"), {
+      status: "partial",
+      note,
+      parts: [{ key: "inputData", done: note, total: 5 }],
+    });
+    assert.equal(view.level, note, `note ${note}`);
+  }
+});
+
+test("la case du budget prend le rouge, l'orange ou le vert de la même échelle", () => {
+  const levelOf = (status, integrated, spread) => dashboard.describeCell(feature("budget"), {
+    status,
+    checks: [{ key: "integrated", done: integrated }, { key: "spread", done: spread }],
+  }).level;
+  assert.equal(levelOf("none", false, false), 0);
+  assert.equal(levelOf("partial", true, false), 2);
+  assert.equal(levelOf("complete", true, true), 5);
+});
+
+test("l'état suit la note : pas utilisée à 0/5, utilisée à 5/5, en partie entre les deux", () => {
+  const statusOf = (done) => (
+    cell(build({ references: references(done, 20) }), "100", "inputData").status
+  );
+  assert.equal(statusOf(0), "none");
+  assert.equal(statusOf(1), "partial");
+  assert.equal(statusOf(12), "partial");
+  assert.equal(statusOf(13), "complete");
+});
+
+test("planning : la note vient de la moyenne des trois parts", () => {
+  const rows = build({
+    listePlan: plans(2, 2),
+    planning: [
+      planningDoc("Alpha", "COFFRAGE", "Z1", "1"),
+      planningDoc("Alpha", "ARMATURES", "Z1", "1", { Ligne_planning: "45" }),
+      planningDoc("Alpha", "ARMATURES", "Z1", ""),
+    ],
+  });
+  // Indices 2/2, armatures liées 1/2, MS Project 1/2 : 67 % en moyenne.
+  assert.deepEqual(part(rows, "100", "planIndices"), { done: 2, total: 2 });
+  assert.deepEqual(part(rows, "100", "planningBuild"), { done: 1, total: 2 });
+  assert.deepEqual(part(rows, "100", "msProjectLink"), { done: 1, total: 2 });
+  assert.equal(cell(rows, "100", "planning").note, 5);
+  assert.equal(cell(rows, "100", "planning").status, "complete");
+});
+
+test("planning : une part sans rien à compter vaut zéro dans la moyenne", () => {
+  // Une liste de plans entièrement datée, mais aucun document dans le planning : un tiers.
+  const rows = build({ listePlan: plans(4, 4) });
+  assert.equal(cell(rows, "100", "planning").note, 3);
+  assert.equal(cell(rows, "100", "planning").status, "partial");
+});
+
+test("planning : une moyenne de 60 % pile reste à 4/5", () => {
+  // 100 %, 0 % et 80 % : un arrondi de calcul ne doit pas faire passer la moyenne au-dessus de 60 %.
+  const rows = build({ listePlan: plans(5, 5), planning: linkedDocs(4, 5) });
+  assert.equal(cell(rows, "100", "planning").note, 4);
+});
+
+test("planning : une moyenne de 15 % pile reste à 1/5", () => {
+  // 45 %, 0 % et 0 %.
+  const rows = build({ listePlan: plans(9, 20) });
+  assert.equal(cell(rows, "100", "planning").note, 1);
 });
 
 test("une colonne projet qui contient l'identifiant de la ligne Projets2 est reconnue", () => {
@@ -264,8 +347,8 @@ test("une colonne projet qui contient l'identifiant de la ligne Projets2 est rec
     references: [reference(11, { Recu: JAN_2026 })],
     listePlan: [plan(20, "001", { Indice: "0", DateDiffusion: JAN_2026 })],
   });
-  assert.deepEqual(cell(rows, "100", "inputData"), { status: "complete", done: 1, total: 1 });
-  assert.deepEqual(cell(rows, "200", "planIndices"), { status: "complete", done: 1, total: 1 });
+  assert.deepEqual(part(rows, "100", "inputData"), { done: 1, total: 1 });
+  assert.deepEqual(part(rows, "200", "planIndices"), { done: 1, total: 1 });
 });
 
 test("indices : un plan compte dès qu'un de ses indices a une date, « Prev 0 » compris", () => {
@@ -279,7 +362,7 @@ test("indices : un plan compte dès qu'un de ses indices a une date, « Prev 0 �
       plan("Alpha", "005", { Indice: "", DateDiffusion: JAN_2026 }),
     ],
   });
-  assert.deepEqual(cell(rows, "100", "planIndices"), { status: "partial", done: 2, total: 5 });
+  assert.deepEqual(part(rows, "100", "planIndices"), { done: 2, total: 5 });
 });
 
 test("indices : le même numéro dans deux zones fait deux plans", () => {
@@ -289,7 +372,7 @@ test("indices : le même numéro dans deux zones fait deux plans", () => {
       plan("Alpha", "001", { Zone: "Bâtiment B" }),
     ],
   });
-  assert.deepEqual(cell(rows, "100", "planIndices"), { status: "complete", done: 1, total: 2 });
+  assert.deepEqual(part(rows, "100", "planIndices"), { done: 1, total: 2 });
 });
 
 test("construction : une armature est liée quand un coffrage partage sa zone et son groupe", () => {
@@ -303,7 +386,7 @@ test("construction : une armature est liée quand un coffrage partage sa zone et
       planningDoc("Alpha", "", "Z1", "", { ID2: "", Taches: "" }),
     ],
   });
-  assert.deepEqual(cell(rows, "100", "planningBuild"), { status: "partial", done: 1, total: 3 });
+  assert.deepEqual(part(rows, "100", "planningBuild"), { done: 1, total: 3 });
 });
 
 test("construction : « Sans zone » et une zone vide désignent la même zone", () => {
@@ -313,12 +396,12 @@ test("construction : « Sans zone » et une zone vide désignent la même zone",
       planningDoc("Alpha", "ARMATURES", "Sans zone", "2"),
     ],
   });
-  assert.deepEqual(cell(rows, "100", "planningBuild"), { status: "complete", done: 1, total: 1 });
+  assert.deepEqual(part(rows, "100", "planningBuild"), { done: 1, total: 1 });
 });
 
 test("construction : un projet sans plan d'armatures n'a rien à lier", () => {
   const rows = build({ planning: [planningDoc("Alpha", "COFFRAGE", "Z1", "1")] });
-  assert.deepEqual(cell(rows, "100", "planningBuild"), { status: "none", done: 0, total: 0 });
+  assert.deepEqual(part(rows, "100", "planningBuild"), { done: 0, total: 0 });
 });
 
 test("MS Project : le coffrage d'un groupe à armatures n'est pas attendu, ses armatures portent le lien", () => {
@@ -333,7 +416,7 @@ test("MS Project : le coffrage d'un groupe à armatures n'est pas attendu, ses a
       planningDoc("Alpha", "Synthese", "Z1", ""),
     ],
   });
-  assert.deepEqual(cell(rows, "100", "msProjectLink"), { status: "complete", done: 2, total: 3 });
+  assert.deepEqual(part(rows, "100", "msProjectLink"), { done: 2, total: 3 });
 });
 
 test("MS Project : sans zone, le coffrage garde son propre lien même avec des armatures", () => {
@@ -343,25 +426,73 @@ test("MS Project : sans zone, le coffrage garde son propre lien même avec des a
       planningDoc("Alpha", "ARMATURES", "", "3", { Ligne_planning: "77" }),
     ],
   });
-  assert.deepEqual(cell(rows, "100", "msProjectLink"), { status: "complete", done: 1, total: 2 });
+  assert.deepEqual(part(rows, "100", "msProjectLink"), { done: 1, total: 2 });
 });
 
-test("budget : un chapitre compte quand il a un montant", () => {
+test("budget : intégré dès qu'un montant est saisi, ventilé quand il est réparti sur au moins deux chapitres", () => {
+  const cases = [
+    ["aucune ligne", [], { integrated: false, spread: false }, "none"],
+    [
+      "des chapitres sans montant",
+      [budgetLine("100", 0), budgetLine("100", null)],
+      { integrated: false, spread: false },
+      "none",
+    ],
+    [
+      "tout le montant sur un seul chapitre",
+      [budgetLine("100", 1000), budgetLine("100", 0)],
+      { integrated: true, spread: false },
+      "partial",
+    ],
+    [
+      "deux chapitres chiffrés, dont un montant saisi en texte",
+      [budgetLine("100", 1000), budgetLine("100", "1 234,5"), budgetLine("100", 0)],
+      { integrated: true, spread: true },
+      "complete",
+    ],
+    [
+      "deux lignes du même chapitre",
+      [
+        budgetLine("100", 10, { Chapter: "01-Etudes" }),
+        budgetLine("100", 20, { Chapter: " 01-études " }),
+      ],
+      { integrated: true, spread: false },
+      "partial",
+    ],
+  ];
+  for (const [label, budget, checks, status] of cases) {
+    const rows = build({ budget });
+    assert.deepEqual(budgetChecks(rows, "100"), checks, label);
+    assert.equal(cell(rows, "100", "budget").status, status, label);
+  }
+});
+
+test("budget : seules les lignes du projet comptent", () => {
   const rows = build({
-    budget: [
-      budgetLine("100", 1000),
-      budgetLine("100", "1 234,5"),
-      budgetLine("100", 0),
-      budgetLine("100", null),
-      budgetLine("200", 500),
-      budgetLine(" 2 00 ", 250),
+    budget: [budgetLine("100", 1000), budgetLine("200", 500), budgetLine(" 2 00 ", 250)],
+  });
+  assert.deepEqual(budgetChecks(rows, "100"), { integrated: true, spread: false });
+  assert.deepEqual(budgetChecks(rows, "200"), { integrated: true, spread: true });
+});
+
+test("prévisionnel : des mois prévus mais pas encore pointés comptent comme couverts", () => {
+  // Le cas du projet 32 IENA : deux personnes ont du prévisionnel pour les mois à venir, et une
+  // troisième a pointé un mois sans rien de prévu pour elle.
+  const rows = build({
+    timeReal: [realTime("100", "Zakia Ould Chikh", "09/2026", 0.7)],
+    timeSegments: [
+      segment("100", "Maria Fernandes", "15", { Mois: monthStart(2026, 12) }),
+      segment("100", "Salim EL CHAMAA", "15", { Mois: monthStart(2026, 12) }),
+      segment("100", "Salim EL CHAMAA", "14", { Mois: monthStart(2026, 11) }),
+      segment("100", "Salim EL CHAMAA", "17", { Mois: monthStart(2027, 1) }),
     ],
   });
-  assert.deepEqual(cell(rows, "100", "budget"), { status: "partial", done: 2, total: 4 });
-  assert.deepEqual(cell(rows, "200", "budget"), { status: "complete", done: 2, total: 2 });
+  assert.deepEqual(part(rows, "100", "forecast"), { done: 4, total: 5 });
+  assert.equal(cell(rows, "100", "resources").note, 5);
+  assert.equal(cell(rows, "100", "resources").status, "complete");
 });
 
-test("prévisionnel : chaque mois pointé par une personne doit avoir de la charge prévue pour elle", () => {
+test("prévisionnel : chaque mois prévu ou pointé par une personne compte, et il est couvert quand elle a de la charge prévue", () => {
   const rows = build({
     timeReal: [
       realTime("100", "Bob Durand", "2026-01"),
@@ -382,9 +513,9 @@ test("prévisionnel : chaque mois pointé par une personne doit avoir de la char
       segment("200", "Eve Noir", 2, { Mois: monthStart(2026, 1) }),
     ],
   });
-  // Pointés : Bob janvier et février, Chloé janvier, Dan janvier, Eve janvier.
-  // Prévus pour le même mois : Bob janvier, Chloé janvier.
-  assert.deepEqual(cell(rows, "100", "forecast"), { status: "partial", done: 2, total: 5 });
+  // Prévus : Bob janvier, Chloé janvier et mars, Dan février.
+  // Pointés sans prévisionnel : Bob février, Dan janvier, Eve janvier (son effectif est vide).
+  assert.deepEqual(part(rows, "100", "forecast"), { done: 4, total: 7 });
 });
 
 test("prévisionnel : un seul mois prévu sur plusieurs mois pointés laisse la case orange", () => {
@@ -393,10 +524,12 @@ test("prévisionnel : un seul mois prévu sur plusieurs mois pointés laisse la 
     timeReal: months.map((month) => realTime("100", "Bob Durand", month)),
     timeSegments: [segment("100", "Bob Durand", 2, { Mois: monthStart(2026, 1) })],
   });
-  assert.deepEqual(cell(rows, "100", "forecast"), { status: "partial", done: 1, total: 6 });
+  assert.deepEqual(part(rows, "100", "forecast"), { done: 1, total: 6 });
+  assert.equal(cell(rows, "100", "resources").note, 2);
+  assert.equal(cell(rows, "100", "resources").status, "partial");
 });
 
-test("prévisionnel : la moitié des mois pointés couverts suffit pour le vert", () => {
+test("prévisionnel : la moitié des mois pointés couverts vaut 4/5", () => {
   const months = ["2026-01", "2026-02", "2026-03", "2026-04"];
   const rows = build({
     timeReal: months.map((month) => realTime("100", "Bob Durand", month)),
@@ -405,15 +538,55 @@ test("prévisionnel : la moitié des mois pointés couverts suffit pour le vert"
       segment("100", "Bob Durand", 2, { Mois: monthStart(2026, 2) }),
     ],
   });
-  assert.deepEqual(cell(rows, "100", "forecast"), { status: "complete", done: 2, total: 4 });
+  assert.deepEqual(part(rows, "100", "forecast"), { done: 2, total: 4 });
+  assert.equal(cell(rows, "100", "resources").note, 4);
 });
 
 test("prévisionnel : du pointage sans aucune charge prévue donne une case rouge", () => {
   const rows = build({
-    projectTeam: [teamMember("100", "Bob Durand")],
     timeReal: [realTime("100", "Bob Durand", "2026-01"), realTime("100", "Bob Durand", "2026-02")],
   });
-  assert.deepEqual(cell(rows, "100", "forecast"), { status: "none", done: 0, total: 2 });
+  assert.deepEqual(part(rows, "100", "forecast"), { done: 0, total: 2 });
+  assert.equal(cell(rows, "100", "resources").note, 0);
+  assert.equal(cell(rows, "100", "resources").status, "none");
+});
+
+test("prévisionnel : un mois pointé sans charge prévue compte contre la note", () => {
+  const planned = ["2026-01", "2026-02", "2026-03"];
+  const allPlanned = {
+    timeReal: planned.map((month) => realTime("100", "Bob Durand", month)),
+    timeSegments: [1, 2, 3].map((month) => (
+      segment("100", "Bob Durand", 2, { Mois: monthStart(2026, month) })
+    )),
+  };
+  const before = build(allPlanned);
+  assert.deepEqual(part(before, "100", "forecast"), { done: 3, total: 3 });
+  assert.equal(cell(before, "100", "resources").note, 5);
+
+  const after = build({
+    ...allPlanned,
+    timeReal: [
+      ...allPlanned.timeReal,
+      // Bob pointe en avril, mois pour lequel rien n'était prévu.
+      realTime("100", "Bob Durand", "2026-04"),
+      // Zoé pointe sur le projet sans avoir le moindre prévisionnel.
+      realTime("100", "Zoé Martin", "2026-01"),
+    ],
+  });
+  assert.deepEqual(part(after, "100", "forecast"), { done: 3, total: 5 });
+  // 60 % pile : la note descend à 4/5.
+  assert.equal(cell(after, "100", "resources").note, 4);
+});
+
+test("prévisionnel : un mois prévu avec un effectif à zéro ne couvre pas le mois pointé", () => {
+  const rows = build({
+    timeReal: [realTime("100", "Bob Durand", "2026-01"), realTime("100", "Bob Durand", "2026-02")],
+    timeSegments: [
+      segment("100", "Bob Durand", 2, { Mois: monthStart(2026, 1) }),
+      segment("100", "Bob Durand", 0, { Mois: monthStart(2026, 2) }),
+    ],
+  });
+  assert.deepEqual(part(rows, "100", "forecast"), { done: 1, total: 2 });
 });
 
 test("prévisionnel : un segment sans mois se lit sur son ancienne date de début", () => {
@@ -421,41 +594,45 @@ test("prévisionnel : un segment sans mois se lit sur son ancienne date de débu
     timeReal: [realTime("100", "Bob Durand", "2026-01")],
     timeSegments: [segment("100", "Bob Durand", 2, { Mois: null, Start_At: monthStart(2026, 1) })],
   });
-  assert.deepEqual(cell(rows, "100", "forecast"), { status: "complete", done: 1, total: 1 });
+  assert.deepEqual(part(rows, "100", "forecast"), { done: 1, total: 1 });
 });
 
-test("prévisionnel, sans aucun pointage : la case compte les personnes de l'équipe qui ont de la charge", () => {
+test("prévisionnel, sans aucun pointage : les mois prévus sont tous couverts", () => {
   const rows = build({
-    projectTeam: [
-      teamMember("100", "Chloé Petit"),
-      teamMember("100", "Bob Durand"),
-      teamMember("100", "Dan Roy"),
-      teamMember("100", "Eve Noir"),
-    ],
+    // L'équipe du projet n'entre pas dans le compte : seuls le prévisionnel et le pointage comptent.
+    projectTeam: [teamMember("100", "Chloé Petit"), teamMember("100", "Dan Roy")],
     timeSegments: [
       segment(100, "chloe  petit", "2,5"),
+      segment("100", "Eve Noir", 1, { Segment_Type: "Prévisionnel" }),
+      segment("100", "Eve Noir", 3, { Mois: monthStart(2026, 2) }),
+      // Ne sont pas du prévisionnel de ce projet : autre projet, effectif vide, segment réel.
       segment("200", "Bob Durand", 3),
       segment("100", "Bob Durand", ""),
       segment("100", "Dan Roy", 4, { Segment_Type: "Réel" }),
-      segment("100", "Eve Noir", 1, { Segment_Type: "Prévisionnel" }),
-      segment("100", "Personne Hors Equipe", 5),
     ],
   });
-  assert.deepEqual(
-    cell(rows, "100", "forecast"),
-    { status: "complete", done: 2, total: 4, unit: "personnes planifiées" }
-  );
+  assert.deepEqual(part(rows, "100", "forecast"), { done: 3, total: 3 });
+  assert.equal(cell(rows, "100", "resources").note, 5);
 });
 
-test("prévisionnel, sans aucun pointage : une personne inscrite deux fois dans l'équipe ne compte qu'une fois", () => {
+test("prévisionnel : deux lignes pour la même personne et le même mois ne comptent qu'une fois", () => {
   const rows = build({
-    projectTeam: [teamMember("100", "Bob Durand"), teamMember("100", "bob durand")],
-    timeSegments: [segment("100", "Bob Durand", 2)],
+    timeReal: [
+      realTime("100", "Bob Durand", "2026-01", 2),
+      realTime("100", "bob  DURAND", "01/2026", 3),
+    ],
+    timeSegments: [
+      segment("100", "Bob Durand", 2, { Mois: monthStart(2026, 1) }),
+      segment("100", "Bob DURAND", 4, { Mois: "2026-01" }),
+    ],
   });
-  assert.deepEqual(
-    cell(rows, "100", "forecast"),
-    { status: "complete", done: 1, total: 1, unit: "personnes planifiées" }
-  );
+  assert.deepEqual(part(rows, "100", "forecast"), { done: 1, total: 1 });
+});
+
+test("prévisionnel : sans prévisionnel ni pointage, il n'y a rien à compter", () => {
+  const rows = build({ projectTeam: [teamMember("100", "Bob Durand")] });
+  assert.deepEqual(part(rows, "100", "forecast"), { done: 0, total: 0 });
+  assert.equal(cell(rows, "100", "resources").status, "none");
 });
 
 test("une ligne sans service appartient à Structure, une ligne d'un autre service est ignorée", () => {
@@ -466,7 +643,8 @@ test("une ligne sans service appartient à Structure, une ligne d'un autre servi
       budgetLine("100", 10, { Service: "Topographie" }),
     ],
   });
-  assert.deepEqual(cell(rows, "100", "budget"), { status: "complete", done: 1, total: 1 });
+  // Avec les lignes des autres services, le budget passerait pour ventilé.
+  assert.deepEqual(budgetChecks(rows, "100"), { integrated: true, spread: false });
 });
 
 test("les tables sont acceptées au format colonnes renvoyé par Grist", () => {
@@ -482,7 +660,7 @@ test("les tables sont acceptées au format colonnes renvoyé par Grist", () => {
     },
   });
   assert.deepEqual(rows.map((row) => row.number), ["100"]);
-  assert.deepEqual(cell(rows, "100", "budget"), { status: "partial", done: 1, total: 2 });
+  assert.deepEqual(budgetChecks(rows, "100"), { integrated: true, spread: false });
 });
 
 test("la recherche trouve un projet par son numéro ou par l'un de ses noms", () => {
@@ -496,52 +674,122 @@ test("la recherche trouve un projet par son numéro ou par l'un de ses noms", ()
   assert.deepEqual(numbers("gamma"), []);
 });
 
-test("une case affiche son compte et son unité, ou dit qu'il n'y a rien à compter", () => {
-  const budget = dashboard.FEATURES.find((feature) => feature.key === "budget");
-  const partial = dashboard.describeCell(budget, { status: "partial", done: 2, total: 4 });
-  assert.equal(partial.count, "2 / 4");
-  assert.equal(partial.caption, "chapitres chiffrés");
+test("une case notée affiche sa note sur 5 et le compte qui l'explique", () => {
+  const inputData = feature("inputData");
+  const describe = (status, note, done, total) => dashboard.describeCell(
+    inputData,
+    { status, note, parts: [{ key: "inputData", done, total }] }
+  );
+
+  const partial = describe("partial", 2, 4, 20);
+  assert.equal(partial.note, "2/5");
+  assert.deepEqual(partial.lines, [{ label: "", value: "4 / 20 références renseignées", tone: "" }]);
   assert.equal(partial.statusLabel, "En partie");
 
-  const empty = dashboard.describeCell(budget, { status: "none", done: 0, total: 0 });
-  assert.equal(empty.count, "—");
-  assert.equal(empty.caption, "Aucun budget");
+  const empty = describe("none", 0, 0, 0);
+  assert.equal(empty.note, "0/5");
+  assert.deepEqual(empty.lines, [{ label: "", value: "Aucune référence", tone: "" }]);
   assert.equal(empty.statusLabel, "Pas utilisée");
 
-  const complete = dashboard.describeCell(budget, { status: "complete", done: 4, total: 4 });
-  assert.equal(complete.count, "4 / 4");
+  const complete = describe("complete", 5, 20, 20);
+  assert.equal(complete.note, "5/5");
   assert.equal(complete.statusLabel, "Utilisée");
 });
 
-test("une case qui compte autre chose que sa colonne affiche sa propre unité", () => {
-  const forecast = dashboard.FEATURES.find((feature) => feature.key === "forecast");
-  const byPeople = dashboard.describeCell(
-    forecast,
-    { status: "partial", done: 1, total: 4, unit: "personnes planifiées" }
+test("la case Planning détaille ses trois parts sous sa note", () => {
+  const view = dashboard.describeCell(feature("planning"), {
+    status: "partial",
+    note: 2,
+    parts: [
+      { key: "planIndices", done: 4, total: 8 },
+      { key: "planningBuild", done: 0, total: 0 },
+      { key: "msProjectLink", done: 1, total: 9 },
+    ],
+  });
+  assert.equal(view.note, "2/5");
+  assert.deepEqual(view.lines, [
+    { label: "Indices", value: "4 / 8", tone: "" },
+    { label: "Armatures liées", value: "aucune armature", tone: "" },
+    { label: "MS Project", value: "1 / 9", tone: "" },
+  ]);
+});
+
+test("la case du budget dit « fait » ou « pas fait » pour chaque indication, sans note", () => {
+  const view = dashboard.describeCell(feature("budget"), {
+    status: "partial",
+    checks: [{ key: "integrated", done: true }, { key: "spread", done: false }],
+  });
+  assert.equal(view.note, "");
+  assert.deepEqual(view.lines, [
+    { label: "Intégré", value: "Fait", tone: "done" },
+    { label: "Ventilé", value: "Pas fait", tone: "missing" },
+  ]);
+  assert.equal(view.statusLabel, "En partie");
+});
+
+test("la case Prévisionnel dit combien de mois sont prévus et combien ont été pointés sans prévisionnel", () => {
+  const linesOf = (count) => dashboard.describeCell(
+    feature("resources"),
+    { status: "partial", note: 2, parts: [{ key: "forecast", ...count }] }
+  ).lines.map((line) => line.value);
+
+  assert.deepEqual(linesOf({ done: 4, total: 16 }), [
+    "4 / 16 mois prévus",
+    "12 mois pointés sans prévisionnel",
+  ]);
+  assert.deepEqual(linesOf({ done: 4, total: 5 }), [
+    "4 / 5 mois prévus",
+    "1 mois pointé sans prévisionnel",
+  ]);
+  // Rien à signaler quand tout est prévu.
+  assert.deepEqual(linesOf({ done: 3, total: 3 }), ["3 / 3 mois prévus"]);
+  assert.deepEqual(linesOf({ done: 0, total: 0 }), ["Ni prévisionnel ni pointage"]);
+});
+
+test("la règle du prévisionnel dit que les mois prévus comptent et que le pointage sans prévisionnel pénalise", () => {
+  const { rule } = feature("resources");
+  assert.match(rule, /prévu/);
+  assert.match(rule, /pointé/);
+  assert.match(rule, /baisser/);
+});
+
+test("les autres cases notées ne gagnent pas de ligne", () => {
+  const view = dashboard.describeCell(feature("inputData"), {
+    status: "partial",
+    note: 2,
+    parts: [{ key: "inputData", done: 4, total: 20 }],
+  });
+  assert.equal(view.lines.length, 1);
+});
+
+test("l'aide d'une case rappelle son état, sa part d'utilisation et la règle de sa colonne", () => {
+  const inputData = feature("inputData");
+  const { hint } = dashboard.describeCell(
+    inputData,
+    { status: "partial", note: 2, parts: [{ key: "inputData", done: 4, total: 20 }] }
   );
-  assert.equal(byPeople.caption, "personnes planifiées");
-  const byMonths = dashboard.describeCell(forecast, { status: "partial", done: 1, total: 4 });
-  assert.equal(byMonths.caption, forecast.unit);
-  assert.notEqual(forecast.unit, "personnes planifiées");
-});
-
-test("l'aide d'une case rappelle son état et la règle de sa colonne", () => {
-  const budget = dashboard.FEATURES.find((feature) => feature.key === "budget");
-  const { hint } = dashboard.describeCell(budget, { status: "partial", done: 2, total: 4 });
   assert.match(hint, /En partie/);
-  assert.ok(hint.includes(budget.rule));
+  assert.match(hint, /20 %/);
+  assert.ok(hint.includes(inputData.rule));
 });
 
-test("l'aide d'une case dit à partir de quand sa colonne passe au vert", () => {
-  const hintOf = (key) => dashboard.describeCell(
-    dashboard.FEATURES.find((feature) => feature.key === key),
-    { status: "partial", done: 1, total: 4 }
-  ).hint;
-  for (const key of ["inputData", "planIndices", "planningBuild", "msProjectLink"]) {
-    assert.match(hintOf(key), /50 %/, key);
+test("l'aide d'une case notée explique le barème, celle du budget n'en parle pas", () => {
+  for (const key of SCORED_KEYS) {
+    const column = feature(key);
+    const scored = {
+      status: "partial",
+      note: 1,
+      parts: column.parts.map((entry) => ({ key: entry.key, done: 1, total: 10 })),
+    };
+    assert.match(dashboard.describeCell(column, scored).hint, /60 %/, key);
   }
-  assert.doesNotMatch(hintOf("budget"), /50 %/);
-  assert.match(hintOf("budget"), /tout/);
+  const budget = feature("budget");
+  const { hint } = dashboard.describeCell(budget, {
+    status: "none",
+    checks: [{ key: "integrated", done: false }, { key: "spread", done: false }],
+  });
+  assert.doesNotMatch(hint, /60 %/);
+  assert.ok(hint.includes(budget.rule));
 });
 
 test("le compteur de projets signale une recherche qui masque des projets", () => {
@@ -564,7 +812,7 @@ const createDocApi = (team, { failing = "" } = {}) => {
       planningDoc("Alpha", "COFFRAGE", "Z1", "1"),
       planningDoc("Alpha", "ARMATURES", "Z1", "1", { Ligne_planning: "45" }),
     ],
-    Budget: [budgetLine("100", 1000)],
+    Budget: [budgetLine("100", 1000), budgetLine("100", 500)],
     ProjectTeam: [teamMember("100", "Bob Durand")],
     TimeSegment: [segment("100", "Bob Durand", 2, { Mois: monthStart(2026, 1) })],
     TimeReal: [realTime("100", "Bob Durand", "2026-01")],
@@ -596,7 +844,9 @@ test("un administrateur reçoit le tableau calculé sur les tables du document",
   const docApi = createDocApi([teamRow({ Admin: true, Moi: true })]);
   const { rows } = await dashboard.loadDashboard(docApi);
   assert.ok(docApi.calls.includes("TimeReal"), "le pointage réel doit être lu");
-  assert.deepEqual(cell(rows, "100", "forecast"), { status: "complete", done: 1, total: 1 });
+  assert.ok(docApi.calls.includes("TimeSegment"), "le prévisionnel doit être lu");
+  assert.ok(!docApi.calls.includes("ProjectTeam"), "l'équipe du projet n'entre plus dans le calcul");
+  assert.deepEqual(part(rows, "100", "forecast"), { done: 1, total: 1 });
   assert.deepEqual(rows.map((row) => row.number), ["100", "200"]);
   for (const key of FEATURE_KEYS) {
     assert.equal(cell(rows, "100", key).status, "complete", key);

@@ -11,18 +11,18 @@
   --warning: #9a5b00;
   --danger: #b42318;
   --shadow: 0 14px 36px rgba(16, 42, 67, 0.09);
-
-  /* Les trois états d'une case : fond, bordure, texte. */
-  --complete-bg: #d5f0e1;
-  --complete-line: #8fd3b0;
-  --complete-ink: #0f5c3a;
-  --partial-bg: #ffe2b3;
-  --partial-line: #f0b860;
-  --partial-ink: #7a4700;
-  --none-bg: #f9d2ce;
-  --none-line: #eea39c;
-  --none-ink: #8f1c12;
 }
+
+/* Les six paliers de couleur d'une case, un par note : rouge à 0/5, deux
+   oranges, un jaune-vert à 3/5, puis deux verts jusqu'à 5/5. Chaque palier
+   donne le fond, la bordure et la couleur du texte (contraste d'au moins
+   5,5 pour 1 sur son fond). */
+.is-level-0 { --cell-bg: #f0a096; --cell-line: #dd7f73; --cell-ink: #74100a; }
+.is-level-1 { --cell-bg: #f8bb88; --cell-line: #e89a5e; --cell-ink: #782c04; }
+.is-level-2 { --cell-bg: #fed57c; --cell-line: #e9b548; --cell-ink: #673c00; }
+.is-level-3 { --cell-bg: #e4eb86; --cell-line: #c4cd55; --cell-ink: #464b00; }
+.is-level-4 { --cell-bg: #c6e9ad; --cell-line: #9bcd7c; --cell-ink: #22500e; }
+.is-level-5 { --cell-bg: #9fdeb6; --cell-line: #6fc391; --cell-ink: #074a2a; }
 
 * { box-sizing: border-box; }
 
@@ -201,15 +201,14 @@ h2 {
 .swatch {
   width: 16px;
   height: 16px;
-  border: 1px solid transparent;
+  border: 1px solid var(--cell-line, transparent);
   border-radius: 5px;
+  background: var(--cell-bg, transparent);
 }
 
-.swatch.is-complete { border-color: var(--complete-line); background: var(--complete-bg); }
-.swatch.is-partial { border-color: var(--partial-line); background: var(--partial-bg); }
-.swatch.is-none { border-color: var(--none-line); background: var(--none-bg); }
-
+/* `relative` : le message de l'export se pose sous les boutons. */
 .toolbar-end {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -233,8 +232,46 @@ button {
 
 button.primary { background: var(--brand); color: #fff; }
 button.primary:hover:not(:disabled) { background: var(--brand-dark); }
+button.secondary { border-color: #bcccdc; background: #fff; color: var(--brand-dark); }
+button.secondary:hover:not(:disabled) { border-color: var(--brand); background: #e6f0fa; }
+
+/* « Exporter » est l'action principale de la page : bouton plein, plus large, souligné d'une ombre. */
+.export-button {
+  padding-inline: 22px;
+  box-shadow: 0 6px 16px rgba(0, 90, 168, 0.28);
+  white-space: nowrap;
+}
+
 button:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(0, 90, 168, 0.28); }
 button:disabled { cursor: progress; opacity: 0.6; }
+
+/* Message de l'export, sous les boutons, aligné à droite pour rester dans la fenêtre. Il tient
+   dans la marge qui sépare la barre du tableau ; une erreur plus longue passe à la ligne. */
+.export-status {
+  position: absolute;
+  top: calc(100% + 1px);
+  right: 0;
+  z-index: 4;
+  width: max-content;
+  max-width: min(680px, 90vw);
+  overflow: hidden;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.96);
+  color: var(--brand);
+  font-size: 12px;
+  line-height: 13px;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.export-status:empty { display: none; }
+
+.export-status.is-error {
+  padding: 2px 4px;
+  color: var(--danger);
+  white-space: normal;
+}
 
 .table-wrap {
   flex: 1;
@@ -314,26 +351,45 @@ button:disabled { cursor: progress; opacity: 0.6; }
 }
 
 /* Le filet blanc sépare les cases colorées sans épaissir la grille. */
-.cell.is-complete,
-.cell.is-partial,
-.cell.is-none { box-shadow: inset 0 0 0 2px #fff; }
+.cell {
+  box-shadow: inset 0 0 0 2px #fff;
+  background: var(--cell-bg, transparent);
+  color: var(--cell-ink, inherit);
+}
 
-.cell.is-complete { background: var(--complete-bg); color: var(--complete-ink); }
-.cell.is-partial { background: var(--partial-bg); color: var(--partial-ink); }
-.cell.is-none { background: var(--none-bg); color: var(--none-ink); }
-
-.cell-count {
+.cell-note {
   display: block;
-  font-size: 15px;
+  font-size: 18px;
   font-variant-numeric: tabular-nums;
   font-weight: 800;
+  line-height: 1.25;
 }
 
-.cell-caption {
+.cell-line {
   display: block;
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
   font-weight: 600;
+  line-height: 1.45;
 }
+
+/* Un nom et sa valeur se rangent de part et d'autre du milieu de la case :
+   les lignes d'une même case restent alignées entre elles. */
+.cell-line.has-label {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.cell-line-label { text-align: right; font-weight: 500; }
+.cell-line.has-label .cell-line-value { text-align: left; font-weight: 750; }
+
+/* La case du budget n'a pas de note : ses deux indications en tiennent lieu. */
+.cell:not(.has-note) .cell-line { font-size: 13px; line-height: 1.6; }
+
+.cell-line-value.is-done::before { content: "✓ "; }
+.cell-line-value.is-missing::before { content: "✗ "; }
+.cell-line-value.is-missing { font-weight: 500; }
 
 .empty-message {
   margin: 0;
