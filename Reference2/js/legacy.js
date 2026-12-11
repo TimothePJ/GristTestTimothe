@@ -2633,21 +2633,33 @@ function getDocumentTypeForProjectDoc(projectName, docName, zoneName, numeroValu
   return match ? normalizeTypeDocument(match.Type_document) : '';
 }
 
-const DEFAULT_DOCUMENT_TYPES = [
-  'COFFRAGE',
-  'ARMATURES',
-  'COUPES',
-  'D\u00C9MOLITION',
-  'NDC',
-];
+// Types propos\u00E9s : liste de base du service affich\u00E9 (shared/document-types-core.js),
+// puis les types saisis \u00E0 la main. En Synthese, ceux-ci viennent des documents du
+// service et non de Projets2.TypeDoc, commun \u00E0 tous les services.
+function getReferenceDocumentTypeService() {
+  return window.GristServiceContext?.getState?.()?.selectedService || '';
+}
+
+function getReferenceBaseDocumentTypes() {
+  return window.GristDocumentTypes.getBaseDocumentTypes(getReferenceDocumentTypeService());
+}
+
+function getReferenceDefaultDocumentType() {
+  return window.GristDocumentTypes.getDefaultDocumentType(getReferenceDocumentTypeService());
+}
+
+function referenceServiceStoresProjectTypeDoc() {
+  return window.GristDocumentTypes.storesCustomTypesInProject(getReferenceDocumentTypeService());
+}
 
 const REFERENCE_LOOKUP_CACHE_TTL_MS = 45000;
 let projetsTableCache = null;
 let projetsTableCachePromise = null;
 let projetsTableCacheLoadedAt = 0;
 
+// Un type de base, de quelque service, n'est jamais rang\u00E9 dans Projets2.TypeDoc.
 function isDefaultDocumentType(type) {
-  return DEFAULT_DOCUMENT_TYPES.includes(normalizeTypeDocument(type));
+  return window.GristDocumentTypes.isAnyBaseDocumentType(type);
 }
 
 function parseProjectTypeDocValue(value) {
@@ -2703,6 +2715,7 @@ function getMatchingProjectRowIndexes(projectName, projetsTable = projetsTableCa
 }
 
 function collectProjectCustomDocumentTypes(projectName, projetsTable = projetsTableCache) {
+  if (!referenceServiceStoresProjectTypeDoc()) return [];
   const customTypes = [];
   const seen = new Set();
   const typeDocs = Array.isArray(projetsTable?.TypeDoc) ? projetsTable.TypeDoc : [];
@@ -2734,7 +2747,7 @@ function collectAvailableReferenceDocumentTypes(projectName, extraTypes = []) {
   const orderedTypes = [];
 
   [
-    ...DEFAULT_DOCUMENT_TYPES,
+    ...getReferenceBaseDocumentTypes(),
     ...collectProjectCustomDocumentTypes(projectName),
     ...(extraTypes || [])
   ].forEach((type) => {
@@ -2748,9 +2761,7 @@ function collectAvailableReferenceDocumentTypes(projectName, extraTypes = []) {
 }
 
 function getDocumentTypeSortRank(type) {
-  const normalized = normalizeTypeDocument(type);
-  const index = DEFAULT_DOCUMENT_TYPES.indexOf(normalized);
-  return index === -1 ? DEFAULT_DOCUMENT_TYPES.length : index;
+  return window.GristDocumentTypes.getDocumentTypeSortRank(getReferenceDocumentTypeService(), type);
 }
 
 function compareZoneKeys(left, right) {
@@ -2814,7 +2825,7 @@ function collectProjectDocumentTypes(projectName, extraTypes = []) {
     orderedTypes.push(normalized);
   }
 
-  DEFAULT_DOCUMENT_TYPES.forEach(pushType);
+  getReferenceBaseDocumentTypes().forEach(pushType);
   collectProjectCustomDocumentTypes(project).forEach(pushType);
 
   if (project && Array.isArray(records)) {
@@ -2874,7 +2885,6 @@ let newTableName = ''; // Variable to store the name of the new table
 let newTableType = '';
 let lastValidDocument = '';
 const DOC_ADD_SPECIAL_VALUE = 'addDocuments';
-const DEFAULT_REFERENCE_DOCUMENT_TYPE = 'NDC';
 const DEFAULT_REFERENCE_DATE = '1900-01-01';
 const REFERENCE_RETARD_DAY_MS = 86400000;
 let pendingReferenceDocuments = [];
@@ -3607,7 +3617,7 @@ function normalizeTypeDocumentInput(inputElement) {
 
 async function buildProjectTypeDocUpdateActions(projectName, types = []) {
   const project = _norm(projectName);
-  if (!project) return [];
+  if (!project || !referenceServiceStoresProjectTypeDoc()) return [];
 
   let projetsTable;
   try {
@@ -3835,7 +3845,7 @@ function renderUnifiedPendingDocuments() {
   const docsWithIndex = pendingReferenceDocuments.map((doc, index) => ({ ...doc, __index: index }));
   const groupedTypes = new Map();
   docsWithIndex.forEach((doc) => {
-    const typeKey = normalizeTypeDocument(doc.type) || DEFAULT_REFERENCE_DOCUMENT_TYPE;
+    const typeKey = normalizeTypeDocument(doc.type) || getReferenceDefaultDocumentType();
     if (!groupedTypes.has(typeKey)) groupedTypes.set(typeKey, []);
     groupedTypes.get(typeKey).push(doc);
   });
@@ -3943,7 +3953,7 @@ function addUnifiedPendingDocuments(documents) {
     const nextDoc = {
       name: _norm(doc?.name || doc?.documentName),
       numero: _norm(doc?.numero || doc?.documentNumber),
-      type: normalizeTypeDocument(doc?.type || doc?.documentType || DEFAULT_REFERENCE_DOCUMENT_TYPE),
+      type: normalizeTypeDocument(doc?.type || doc?.documentType || getReferenceDefaultDocumentType()),
       zone: resolveReferenceDocumentZone(doc?.zone || doc?.documentZone),
     };
 
@@ -4208,7 +4218,7 @@ async function createDocumentsBatch({
     const normalizedDoc = {
       documentNumber: _norm(doc?.documentNumber ?? doc?.numero),
       documentName: _norm(doc?.documentName ?? doc?.name),
-      documentType: normalizeTypeDocument(doc?.documentType ?? doc?.type ?? DEFAULT_REFERENCE_DOCUMENT_TYPE),
+      documentType: normalizeTypeDocument(doc?.documentType ?? doc?.type ?? getReferenceDefaultDocumentType()),
       documentZone: resolveReferenceDocumentZone(doc?.documentZone ?? doc?.zone, normalizedProject),
     };
 

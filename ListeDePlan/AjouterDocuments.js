@@ -5,8 +5,6 @@
   //  CONSTANTES
   // ============================================================
   const DEFAULT_DATE = '1900-01-01';
-  const DEFAULT_DOC_TYPE = 'NDC';
-  const DEFAULT_DOC_TYPES = ['COFFRAGE', 'ARMATURES', 'COUPES', 'DÉMOLITION', 'NDC'];
   const LISTEPLAN_TABLE_CANDIDATES = ['ListePlan_NDC_COF', 'ListePlan NDC+COF', 'ListePlan_NDC+COF'];
   const PLANNING_TABLE_CANDIDATES = ['Planning_Projet', 'Planning_Project'];
 
@@ -112,8 +110,37 @@
   // ============================================================
   //  HELPERS TYPES
   // ============================================================
+  // Types proposés : liste de base du service affiché (shared/document-types-core.js),
+  // puis les types saisis à la main. En Synthese, ceux-ci viennent des documents du
+  // service et non de Projets2.TypeDoc, commun à tous les services.
+  function getDocumentTypeService() {
+    return window.GristServiceContext?.getState?.()?.selectedService || '';
+  }
+
+  function getBaseDocumentTypes() {
+    return window.GristDocumentTypes.getBaseDocumentTypes(getDocumentTypeService());
+  }
+
+  function getDefaultDocumentType() {
+    return window.GristDocumentTypes.getDefaultDocumentType(getDocumentTypeService());
+  }
+
+  function serviceStoresProjectTypeDoc() {
+    return window.GristDocumentTypes.storesCustomTypesInProject(getDocumentTypeService());
+  }
+
+  // Un type de base, de quelque service, n'est jamais rangé dans Projets2.TypeDoc.
   function isDefaultDocumentType(type) {
-    return DEFAULT_DOC_TYPES.includes(normalizeTypeDocument(type));
+    return window.GristDocumentTypes.isAnyBaseDocumentType(type);
+  }
+
+  // Types des documents déjà présents dans le projet (lignes du service affiché).
+  function collectProjectRecordDocumentTypes(projectName) {
+    const projectKey = normalizeProjectSelectionKey(projectName);
+    if (!projectKey) return [];
+    return (window.records || [])
+      .filter((record) => normalizeProjectSelectionKey(getNomProjet(record)) === projectKey)
+      .map((record) => normalizeTypeDocument(record?.Type_document));
   }
 
   function isCoffrageDocumentType(typeDoc) {
@@ -147,8 +174,9 @@
     const seen = new Set();
     const types = [];
     [
-      ...DEFAULT_DOC_TYPES,
+      ...getBaseDocumentTypes(),
       ...collectProjectCustomDocumentTypes(projectName, table),
+      ...(serviceStoresProjectTypeDoc() ? [] : collectProjectRecordDocumentTypes(projectName)),
       ...collectPendingDocumentTypes(),
     ].forEach((type) => {
       const normalized = normalizeTypeDocument(type);
@@ -356,7 +384,7 @@
       const next = {
         name: _norm(doc?.name || doc?.documentName),
         numero: _norm(doc?.numero || doc?.documentNumber),
-        type: normalizeTypeDocument(doc?.type || doc?.documentType || DEFAULT_DOC_TYPE),
+        type: normalizeTypeDocument(doc?.type || doc?.documentType || getDefaultDocumentType()),
         zone: resolveDocumentZone(doc?.zone || doc?.documentZone || ''),
       };
       if (!next.name || !next.numero) return;
@@ -382,14 +410,14 @@
     const docsWithIndex = pendingDocs.map((doc, index) => ({ ...doc, __index: index }));
     const groupedTypes = new Map();
     docsWithIndex.forEach((doc) => {
-      const typeKey = normalizeTypeDocument(doc.type) || DEFAULT_DOC_TYPE;
+      const typeKey = normalizeTypeDocument(doc.type) || getDefaultDocumentType();
       if (!groupedTypes.has(typeKey)) groupedTypes.set(typeKey, []);
       groupedTypes.get(typeKey).push(doc);
     });
 
     const orderedTypes = [];
     const seenTypes = new Set();
-    [...DEFAULT_DOC_TYPES, ...Array.from(groupedTypes.keys())].forEach((t) => {
+    [...getBaseDocumentTypes(), ...Array.from(groupedTypes.keys())].forEach((t) => {
       const n = normalizeTypeDocument(t);
       if (!n || seenTypes.has(n) || !groupedTypes.has(n)) return;
       seenTypes.add(n);
@@ -1076,6 +1104,7 @@
   }
 
   function collectProjectCustomDocumentTypes(projectName, table) {
+    if (!serviceStoresProjectTypeDoc()) return [];
     const typeDocs = Array.isArray(table?.TypeDoc) ? table.TypeDoc : [];
     const seen = new Set();
     const customTypes = [];
@@ -1091,7 +1120,7 @@
 
   async function buildProjectTypeDocUpdateActions(projectName, types) {
     const project = _norm(projectName);
-    if (!project) return [];
+    if (!project || !serviceStoresProjectTypeDoc()) return [];
 
     let projetsTable;
     try {
@@ -1138,7 +1167,7 @@
       const normalizedDoc = {
         documentNumber: _norm(doc?.documentNumber ?? doc?.numero),
         documentName: _norm(doc?.documentName ?? doc?.name),
-        documentType: normalizeTypeDocument(doc?.documentType ?? doc?.type ?? DEFAULT_DOC_TYPE),
+        documentType: normalizeTypeDocument(doc?.documentType ?? doc?.type ?? getDefaultDocumentType()),
         documentZone: resolveDocumentZone(doc?.documentZone ?? doc?.zone ?? ''),
       };
       if (!normalizedDoc.documentNumber || !normalizedDoc.documentName || !normalizedDoc.documentType) return;

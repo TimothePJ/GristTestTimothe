@@ -45,6 +45,9 @@ document.addEventListener('DOMContentLoaded', () => {
         emitters: []
     };
     let projectTypeDocSuggestions = [];
+    // Service des documents créés : celui de l'utilisateur dans Team (getTeamService).
+    // Il fixe la liste de types proposée.
+    let documentTypeService = '';
 
     function cleanProjectName(name) {
         return String(name ?? "").replace(/\s+$/g, "");
@@ -359,13 +362,25 @@ document.addEventListener('DOMContentLoaded', () => {
         'ListePlan_NDC+COF'
     ];
     const PLANNING_TABLE_CANDIDATES = ['Planning_Projet', 'Planning_Project'];
-    const DEFAULT_DOCUMENT_TYPES = [
-        'COFFRAGE',
-        'ARMATURES',
-        'COUPES',
-        'DÉMOLITION',
-        'NDC'
-    ];
+    // Types proposés : liste de base du service (shared/document-types-core.js), puis
+    // les types saisis à la main. En Synthese, Projets2.TypeDoc (commun à tous les
+    // services) n'est ni lu ni écrit.
+    function getDocumentTypeService() {
+        return documentTypeService || window.GristServiceContext?.getState?.()?.selectedService || '';
+    }
+
+    function getBaseDocumentTypes() {
+        return window.GristDocumentTypes.getBaseDocumentTypes(getDocumentTypeService());
+    }
+
+    // Type d'un document saisi sans type : le premier de la liste (COFFRAGE en Structure).
+    function getFallbackDocumentType() {
+        return getBaseDocumentTypes()[0];
+    }
+
+    function serviceStoresProjectTypeDoc() {
+        return window.GristDocumentTypes.storesCustomTypesInProject(getDocumentTypeService());
+    }
 
     function normalizeText(value) {
         return String(value ?? '').trim();
@@ -385,14 +400,12 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function getDocumentTypeSortRank(type) {
-        const normalizedType = normalizeDocumentType(type);
-        const defaultTypeIndex = DEFAULT_DOCUMENT_TYPES.indexOf(normalizedType);
-        return defaultTypeIndex === -1 ? DEFAULT_DOCUMENT_TYPES.length : defaultTypeIndex;
+        return window.GristDocumentTypes.getDocumentTypeSortRank(getDocumentTypeService(), type);
     }
 
     function compareProjectDocuments(left = {}, right = {}) {
-        const leftType = normalizeDocumentType(left.type || 'COFFRAGE') || 'AUTRE';
-        const rightType = normalizeDocumentType(right.type || 'COFFRAGE') || 'AUTRE';
+        const leftType = normalizeDocumentType(left.type || getFallbackDocumentType()) || 'AUTRE';
+        const rightType = normalizeDocumentType(right.type || getFallbackDocumentType()) || 'AUTRE';
         const typeRankDifference =
             getDocumentTypeSortRank(leftType) - getDocumentTypeSortRank(rightType);
         if (typeRankDifference !== 0) return typeRankDifference;
@@ -439,7 +452,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         const rowsHtml = sortedDocuments.map((documentEntry) => {
-            const type = normalizeDocumentType(documentEntry?.type || 'COFFRAGE') || 'AUTRE';
+            const type = normalizeDocumentType(documentEntry?.type || getFallbackDocumentType()) || 'AUTRE';
             const zone = formatZoneLabel(documentEntry?.zone);
             const numero = normalizeText(documentEntry?.numero) || '-';
             const name = normalizeText(documentEntry?.name) || '-';
@@ -564,8 +577,9 @@ document.addEventListener('DOMContentLoaded', () => {
         return normalizeZoneValue(value) || 'Sans zone';
     }
 
+    // Un type de base, de quelque service, n'est jamais rangé dans Projets2.TypeDoc.
     function isDefaultDocumentType(value) {
-        return DEFAULT_DOCUMENT_TYPES.includes(normalizeDocumentType(value));
+        return window.GristDocumentTypes.isAnyBaseDocumentType(value);
     }
 
     function parseProjectTypeDocValue(value) {
@@ -599,7 +613,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const seen = new Set();
         const orderedTypes = [];
 
-        [...DEFAULT_DOCUMENT_TYPES, ...extraTypes].forEach((type) => {
+        [...getBaseDocumentTypes(), ...extraTypes].forEach((type) => {
             const normalized = normalizeDocumentType(type);
             if (!normalized || seen.has(normalized)) return;
             seen.add(normalized);
@@ -627,6 +641,11 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     async function refreshProjectTypeDocSuggestions() {
+        if (!serviceStoresProjectTypeDoc()) {
+            projectTypeDocSuggestions = [];
+            refreshDocumentTypeSuggestionLists();
+            return;
+        }
         try {
             const projetsTable = await grist.docApi.fetchTable('Projets2');
             const names = getTableColumnArray(projetsTable, 'Nom_de_projet');
@@ -1641,6 +1660,10 @@ document.addEventListener('DOMContentLoaded', () => {
             grist.docApi.fetchTable("Team"),
             getTeamService()
         ]);
+        if (currentService !== documentTypeService) {
+            documentTypeService = currentService;
+            void refreshProjectTypeDocSuggestions();
+        }
         const externalColumn = getTeamExternalColumn(teamData);
         teamMembers = teamData.id.map((id, index) => ({
             id: id,
@@ -1821,7 +1844,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // Group by type
         const groupedDocs = {};
         customDocuments.forEach((doc, index) => {
-            const type = normalizeDocumentType(doc.type || 'COFFRAGE') || 'AUTRE';
+            const type = normalizeDocumentType(doc.type || getFallbackDocumentType()) || 'AUTRE';
             if (!groupedDocs[type]) {
                 groupedDocs[type] = [];
             }
@@ -1955,7 +1978,7 @@ document.addEventListener('DOMContentLoaded', () => {
         docs.forEach(doc => {
             const name = (typeof doc === 'string' ? doc : doc.name).trim();
             const numero = (typeof doc === 'string' ? '' : (doc.numero || '')).trim();
-            const type = normalizeDocumentType(typeof doc === 'string' ? '' : (doc.type || 'COFFRAGE'));
+            const type = normalizeDocumentType(typeof doc === 'string' ? '' : (doc.type || getFallbackDocumentType()));
             const zone = resolveProjectDocumentZone(typeof doc === 'string' ? '' : (doc.zone || ''));
             const nextDoc = { name, numero, type, zone };
             if (name && !customDocuments.some(d => buildDocumentIdentityKey(d) === buildDocumentIdentityKey(nextDoc))) {
@@ -2080,7 +2103,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 addDocuments(docs);
                 manualInput.value = '';
                 manualNumeroInput.value = '';
-                manualTypeInput.value = 'COFFRAGE';
+                manualTypeInput.value = getFallbackDocumentType();
                 manualInput.focus();
             }
         });
@@ -2153,7 +2176,7 @@ document.addEventListener('DOMContentLoaded', () => {
             numeroStartInput.value = '1';
             numeroStepInput.value = '1';
             numeroPaddingSelect.value = '3';
-            patternTypeInput.value = 'COFFRAGE';
+            patternTypeInput.value = getFallbackDocumentType();
             updatePatternPreview();
         });
 
@@ -2187,7 +2210,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const groupedByType = new Map();
         customDocuments.forEach((doc, index) => {
-            const typeKey = normalizeDocumentType(doc.type || 'COFFRAGE') || 'AUTRE';
+            const typeKey = normalizeDocumentType(doc.type || getFallbackDocumentType()) || 'AUTRE';
             if (!groupedByType.has(typeKey)) {
                 groupedByType.set(typeKey, []);
             }
@@ -2322,7 +2345,7 @@ document.addEventListener('DOMContentLoaded', () => {
         docs.forEach((doc) => {
             const name = normalizeText(typeof doc === 'string' ? doc : doc.name);
             const numero = normalizeText(typeof doc === 'string' ? '' : (doc.numero || ''));
-            const type = normalizeDocumentType(typeof doc === 'string' ? '' : (doc.type || 'COFFRAGE'));
+            const type = normalizeDocumentType(typeof doc === 'string' ? '' : (doc.type || getFallbackDocumentType()));
             const zone = resolveProjectDocumentZone(typeof doc === 'string' ? '' : (doc.zone || ''));
             const nextDoc = { name, numero, type, zone };
             if (!name || !type) return;
@@ -2679,6 +2702,7 @@ document.addEventListener('DOMContentLoaded', () => {
             projectData.name = cleanProjectName(projectData.name);
             projectData.number = (projectData.number ?? "").toString().trim();
             const serviceValue = await getTeamService();
+            documentTypeService = serviceValue;
             await assertProjectCreationDocumentIdentitiesAvailable(
                 projectData.name,
                 projectData.documents,
@@ -2706,7 +2730,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 Numero_de_projet: projectData.number
             };
             setFieldIfPresent(projetsColumns, projectFields, 'DOP', normalizeDopValue(projectData.dop));
-            setFieldIfPresent(projetsColumns, projectFields, 'TypeDoc', serializeProjectTypeDocValue(projectData.documents));
+            setFieldIfPresent(
+                projetsColumns,
+                projectFields,
+                'TypeDoc',
+                serviceStoresProjectTypeDoc() ? serializeProjectTypeDocValue(projectData.documents) : ''
+            );
             // 1. Create Project
             const projectActions = [
                 ["AddRecord", "Projets2", null, projectFields]
@@ -2755,7 +2784,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         NomProjet: projectData.name,       // nom écrit
                         NomDocument: doc.name,
                         NumeroDocument: doc.numero || '',
-                        Type_document: doc.type || "COFFRAGE",
+                        Type_document: doc.type || getFallbackDocumentType(),
                         Zone: normalizeZoneValue(doc.zone),
                         Emetteur: emitter,
                         Reference: "_",
@@ -2786,8 +2815,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 const fields = {};
                 setFieldIfPresent(listePlanContext.columns, fields, 'Nom_projet', projectData.name);
                 setFieldIfPresent(listePlanContext.columns, fields, 'NomProjet', projectData.name);
-                setFieldIfPresent(listePlanContext.columns, fields, 'Type_document', doc.type || 'COFFRAGE');
-                setFieldIfPresent(listePlanContext.columns, fields, 'Type_doc', doc.type || 'COFFRAGE');
+                setFieldIfPresent(listePlanContext.columns, fields, 'Type_document', doc.type || getFallbackDocumentType());
+                setFieldIfPresent(listePlanContext.columns, fields, 'Type_doc', doc.type || getFallbackDocumentType());
                 setFieldIfPresent(listePlanContext.columns, fields, 'NumeroDocument', doc.numero || '');
                 setFieldIfPresent(listePlanContext.columns, fields, 'Designation', doc.name);
                 setFieldIfPresent(listePlanContext.columns, fields, 'NomDocument', doc.name);
@@ -2839,14 +2868,14 @@ document.addEventListener('DOMContentLoaded', () => {
                 setFieldIfPresent(planningContext.columns, fields, 'ID2', numeroText);
                 setFieldIfPresent(planningContext.columns, fields, 'Taches', doc.name);
                 setFieldIfPresent(planningContext.columns, fields, 'Tache', doc.name);
-                setFieldIfPresent(planningContext.columns, fields, 'Type_doc', doc.type || 'COFFRAGE');
+                setFieldIfPresent(planningContext.columns, fields, 'Type_doc', doc.type || getFallbackDocumentType());
                 setFieldIfPresent(planningContext.columns, fields, 'Indice', '');
                 setFieldIfPresent(
                     planningContext.columns,
                     fields,
                     'Groupe',
                     getDefaultPlanningGroupForType(
-                        doc.type || 'COFFRAGE',
+                        doc.type || getFallbackDocumentType(),
                         planningContext.data,
                         projectData.name,
                         serviceValue,
