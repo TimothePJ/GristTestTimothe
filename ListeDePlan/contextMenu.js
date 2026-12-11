@@ -1,10 +1,13 @@
-const CONTEXT_MENU_DEFAULT_DOCUMENT_TYPES = [
-  "COFFRAGE",
-  "ARMATURES",
-  "COUPES",
-  "DÉMOLITION",
-  "NDC"
-];
+// Types proposés : liste de base du service affiché (shared/document-types-core.js),
+// puis les types saisis à la main. En Synthese, ceux-ci viennent des documents du
+// service et non de Projets2.TypeDoc, commun à tous les services.
+function getContextMenuDocumentTypeService() {
+  return window.GristServiceContext?.getState?.()?.selectedService || "";
+}
+
+function contextMenuServiceStoresProjectTypeDoc(service = getContextMenuDocumentTypeService()) {
+  return window.GristDocumentTypes.storesCustomTypesInProject(service);
+}
 const CONTEXT_MENU_LISTEPLAN_TABLE_CANDIDATES = [
   "ListePlan_NDC_COF",
   "ListePlan NDC+COF",
@@ -177,11 +180,9 @@ function normalizeContextMenuTypeKey(value) {
     .replace(/[^A-Z0-9]+/g, "");
 }
 
+// Un type de base, de quelque service, n'est jamais rangé dans Projets2.TypeDoc.
 function isDefaultContextMenuDocumentType(value) {
-  const key = normalizeContextMenuTypeKey(value);
-  return CONTEXT_MENU_DEFAULT_DOCUMENT_TYPES.some(
-    (type) => normalizeContextMenuTypeKey(type) === key
-  );
+  return window.GristDocumentTypes.isAnyBaseDocumentType(value);
 }
 
 function parseContextMenuProjectTypes(value) {
@@ -339,7 +340,8 @@ async function collectContextMenuKnownTypes(projectName) {
     }
   };
 
-  CONTEXT_MENU_DEFAULT_DOCUMENT_TYPES.forEach(addType);
+  const service = getContextMenuDocumentTypeService();
+  window.GristDocumentTypes.getBaseDocumentTypes(service).forEach(addType);
   (window.records || []).forEach((row) => {
     const rowProject = row?.Nom_projet ?? row?.NomProjet ?? row?.NomProjetString;
     if (normalizeContextMenuProjectKey(rowProject) === normalizeContextMenuProjectKey(projectName)) {
@@ -347,14 +349,16 @@ async function collectContextMenuKnownTypes(projectName) {
     }
   });
 
-  const projectsRaw = await grist.docApi.fetchTable("Projets2");
-  normalizeContextMenuRows(projectsRaw).forEach((row) => {
-    const rowProject = row?.Nom_de_projet ?? row?.NomProjet ?? row?.NomProjetString;
-    if (normalizeContextMenuProjectKey(rowProject) !== normalizeContextMenuProjectKey(projectName)) {
-      return;
-    }
-    parseContextMenuProjectTypes(row?.TypeDoc).forEach(addType);
-  });
+  if (contextMenuServiceStoresProjectTypeDoc(service)) {
+    const projectsRaw = await grist.docApi.fetchTable("Projets2");
+    normalizeContextMenuRows(projectsRaw).forEach((row) => {
+      const rowProject = row?.Nom_de_projet ?? row?.NomProjet ?? row?.NomProjetString;
+      if (normalizeContextMenuProjectKey(rowProject) !== normalizeContextMenuProjectKey(projectName)) {
+        return;
+      }
+      parseContextMenuProjectTypes(row?.TypeDoc).forEach(addType);
+    });
+  }
 
   return [...types.values()].sort((left, right) =>
     left.localeCompare(right, "fr", { sensitivity: "base", numeric: true })
@@ -746,28 +750,33 @@ async function buildDocumentTypeUpdateActions(documentContext, newType) {
     });
   }
 
-  if (!projects.columns.has("TypeDoc")) {
-    throw new Error("La colonne Projets2.TypeDoc est introuvable.");
-  }
-  const projectTypeDocMetadata = schemaByName.get("Projets2")?.columns?.get("TypeDoc");
-  if (!projectTypeDocMetadata || isContextMenuFormulaColumn(projectTypeDocMetadata)) {
-    throw new Error("La colonne Projets2.TypeDoc n'est pas modifiable.");
-  }
+  // Projets2.TypeDoc ne range que les types des services qui s'en servent : un
+  // changement fait en Synthese n'y touche pas, et les lignes Synthese n'y entrent pas.
+  if (contextMenuServiceStoresProjectTypeDoc()) {
+    if (!projects.columns.has("TypeDoc")) {
+      throw new Error("La colonne Projets2.TypeDoc est introuvable.");
+    }
+    const projectTypeDocMetadata = schemaByName.get("Projets2")?.columns?.get("TypeDoc");
+    if (!projectTypeDocMetadata || isContextMenuFormulaColumn(projectTypeDocMetadata)) {
+      throw new Error("La colonne Projets2.TypeDoc n'est pas modifiable.");
+    }
 
-  const resultingProjectTypes = listePlan.rows
-    .filter((row) =>
-      projectAliases.has(normalizeContextMenuProjectKey(row?.[sourceColumns.projectColumn]))
-    )
-    .map((row) =>
-      sourceRowIds.has(Number(row.id)) ? newType : row?.[sourceColumns.typeColumn]
-    );
-  const serializedTypes = serializeContextMenuProjectTypes(resultingProjectTypes);
-  projectRows.forEach((row) => {
-    if (normalizeContextMenuText(row?.TypeDoc) === serializedTypes) return;
-    mergeContextMenuUpdateAction(actionsByRow, "Projets2", row.id, {
-      TypeDoc: serializedTypes
+    const resultingProjectTypes = listePlan.rows
+      .filter((row) =>
+        projectAliases.has(normalizeContextMenuProjectKey(row?.[sourceColumns.projectColumn])) &&
+        contextMenuServiceStoresProjectTypeDoc(row?.Service ?? "")
+      )
+      .map((row) =>
+        sourceRowIds.has(Number(row.id)) ? newType : row?.[sourceColumns.typeColumn]
+      );
+    const serializedTypes = serializeContextMenuProjectTypes(resultingProjectTypes);
+    projectRows.forEach((row) => {
+      if (normalizeContextMenuText(row?.TypeDoc) === serializedTypes) return;
+      mergeContextMenuUpdateAction(actionsByRow, "Projets2", row.id, {
+        TypeDoc: serializedTypes
+      });
     });
-  });
+  }
 
   // Réorganisation des dates/durées dans Planning_Projet lors du changement de type.
   if (planning) {
