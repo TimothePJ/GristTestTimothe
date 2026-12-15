@@ -15,11 +15,13 @@ function functionBody(source, name) {
   return source.slice(start, ends.length ? Math.min(...ends) : undefined);
 }
 
-test("le bouton « Exporter » suit « Durées » dans le bandeau", () => {
-  const toolbar = html.slice(html.indexOf('<div class="filters">'), html.indexOf('<div class="zoom-buttons"'));
+test("le bouton « Exporter » est au bout du bandeau, juste à gauche de « Global »", () => {
+  const toolbar = html.slice(html.indexOf('<div id="toolbar">'), html.indexOf("<!-- Header tableau"));
   const button = /<button\s+id="planningExportBtn"[\s\S]*?<\/button>/.exec(toolbar)?.[0];
   assert.ok(button, "bouton absent du bandeau");
-  assert.ok(toolbar.indexOf('id="durationDefaultsToggle"') < toolbar.indexOf('id="planningExportBtn"'));
+  // Hors du bloc des filtres, après l'échelle et les dates, et « Global » le suit directement.
+  assert.ok(toolbar.indexOf('<div class="planning-period">') < toolbar.indexOf('id="planningExportBtn"'));
+  assert.match(toolbar, /<button\s+id="planningExportBtn"[\s\S]*?<\/button>\s*<button\s+id="globalViewToggle"/);
   assert.match(button, /type="button"/);
   assert.match(button, />Exporter<\/button>$/);
   // Lire n'est pas modifier : le bouton reste actif en lecture seule.

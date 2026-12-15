@@ -27,6 +27,7 @@ import {
   toReferenceRetardStorageValue,
 } from "../../../../gestion-depenses2/assets/js/utils/planningReferenceDeadlines.js";
 import { isSyntheseTypeDoc } from "./syntheseTasks.js";
+import { buildArmatureLinkActions } from "./armatureLinkModel.js";
 import {
   MANUAL_PLANNING_LINE,
   isManualPlanningLine,
@@ -2486,6 +2487,42 @@ export async function updatePlanningGroupZoneFromPlanningDrop({
     linkedUpdatedCount: linkedActions.length,
     referenceDateLimiteUpdatedCount,
   };
+}
+
+// Fenêtre « Lier armatures » : une série de liens armature → coffrage ({ armatureId,
+// formworkId }, formworkId null pour retirer le lien), écrits ensemble. Mêmes règles que le
+// glisser d'une armature sur un coffrage (armatureLinkModel.buildArmatureLinkActions), mêmes
+// suites : zones de la liste de plans et des données d'entrée, dates limites des données
+// d'entrée, signal au widget MS Project quand une ligne MS Project est retirée.
+export async function applyArmatureFormworkLinks(changes = []) {
+  const table = APP_CONFIG.grist.planningTable;
+  if (!table?.sourceTable) {
+    throw new Error("Nom de table Planning_Projet manquant dans la configuration.");
+  }
+  const columns = table.columns || {};
+  const rows = await fetchTableRows(table.sourceTable);
+  const { actions: planningActions, zoneChanges } = buildArmatureLinkActions(rows, changes, {
+    tableName: table.sourceTable,
+    columns,
+  });
+  if (!planningActions.length) {
+    return { updated: false, rowCount: 0 };
+  }
+
+  const externalZoneSyncActions = await buildExternalZoneSyncActionsForPlanningChanges(zoneChanges);
+  const actions = [...planningActions, ...externalZoneSyncActions];
+  const referenceSyncContext = await captureReferenceDateLimiteSyncContext(
+    rows,
+    actions,
+    table.sourceTable,
+    columns
+  );
+
+  await applyUserActionsInChunks(actions);
+  if (touchesPlanningLinks(actions, table.sourceTable)) emitPlanningLinksChangeSignal();
+  await syncReferenceDateLimitesFromContext(referenceSyncContext, columns);
+
+  return { updated: true, rowCount: planningActions.length };
 }
 
 export async function updatePlanningZoneFromZoneHeaderDrop({

@@ -131,3 +131,42 @@ test("le bouton est dans le bloc masqué en mode embarqué", () => {
   assert.ok(filtersBlock.includes('id="durationDefaultsToggle"'));
   assert.match(css, /body\.planning-sync-embedded \.filters \{\s*display: none;/);
 });
+
+// Choix de zone dans la fenêtre : elle s'ouvre sur la zone du bandeau, compte et modifie les
+// lignes de la zone choisie, et garde les saisies quand on change de zone.
+test("la fenêtre a son choix de zone, repris du bandeau à l'ouverture et appliqué à l'écriture", () => {
+  assert.ok(html.includes('id="durationDefaultsZone"'));
+  assert.ok(mainJs.includes('getElementById("durationDefaultsZone")'));
+
+  const openBody = mainJs.slice(
+    mainJs.indexOf("function openDurationDefaultsDialog"),
+    mainJs.indexOf("function closeDurationDefaultsDialog")
+  );
+  assert.match(openBody, /durationDefaultsZone = selectedZone/);
+  assert.match(openBody, /showDurationDefaultsScope\(\)/);
+
+  const applyBody = mainJs.slice(
+    mainJs.indexOf("async function applyDurationDefaults"),
+    mainJs.indexOf("function bindDurationDefaultsDialog")
+  );
+  assert.match(applyBody, /durationDefaultsScope = getDurationDefaultsScope\(durationDefaultsZone\)/);
+
+  const scopeBody = mainJs.slice(
+    mainJs.indexOf("function getDurationDefaultsScope"),
+    mainJs.indexOf("function captureDurationDefaultsInputs")
+  );
+  assert.match(scopeBody, /getDisplayedPlanningGroups\(\{ allZones: true \}\)/);
+  assert.match(scopeBody, /filterDurationDefaultGroupsByZone\(/);
+
+  const start = mainJs.indexOf("function bindDurationDefaultsDialog");
+  const bindBody = mainJs.slice(start, mainJs.indexOf("\n}", start));
+  assert.match(bindBody, /els\.zone\?\.addEventListener\("change"/);
+  assert.match(bindBody, /captureDurationDefaultsInputs\(\)/);
+  assert.match(bindBody, /showDurationDefaultsScope\(saved\)/);
+});
+
+test("colonne « À modifier » : le nombre de lignes changées par type, recalculé à chaque saisie", () => {
+  assert.match(mainJs, /<th>À modifier<\/th>/);
+  assert.match(mainJs, /countDurationDefaultUpdatesByType\(plan\.updates/);
+  assert.match(css, /\.planning-duration-defaults-table__changes\.has-changes\s*\{/);
+});

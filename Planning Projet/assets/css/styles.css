@@ -1957,6 +1957,45 @@ body.planning-row-dragging {
   font-size: 13px;
 }
 
+/* Choix de la zone : la fenêtre ne compte et ne modifie que ses lignes. */
+.planning-duration-defaults-dialog__zone {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.planning-duration-defaults-dialog__zone label {
+  font-size: 13px;
+  font-weight: 700;
+  color: #0f294d;
+}
+
+.planning-duration-defaults-dialog__zone select {
+  min-width: 200px;
+  max-width: 320px;
+  border: 1px solid #bfd0e7;
+  border-radius: 6px;
+  padding: 6px 8px;
+  background: #ffffff;
+  color: #1d2e43;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* « À modifier » : combien de lignes de ce type les durées saisies vont changer, à chaque frappe. */
+.planning-duration-defaults-table__changes {
+  width: 96px;
+  color: #94a3b8;
+  white-space: nowrap;
+}
+
+.planning-duration-defaults-table__changes.has-changes {
+  color: #004990;
+  font-weight: 700;
+}
+
 .planning-duration-defaults-dialog__error {
   margin: 0;
   color: #b91c1c;
@@ -2170,6 +2209,264 @@ body.planning-sync-embedded #planningExportBtn {
 body:not(.is-synthese-space) #syntheseLayoutToggle,
 #syntheseLayoutToggle[hidden] {
   display: none !important;
+}
+
+/* Bouton « Lier armatures » : même allure que « Durées », sur la frise Structure / Topographie
+   seulement (ni Synthèse, ni Global, ni intégré). Il ne rétrécit pas quand le bandeau est plein. */
+#toolbar .planning-armature-link-toggle {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  border-color: #b7c7d9;
+  font-weight: 700;
+  color: #23415f;
+  box-shadow: inset 0 0 0 1px rgba(35, 65, 95, 0.05);
+}
+
+#toolbar .planning-armature-link-toggle:hover {
+  border-color: #7fa7cf;
+  background-color: #f1f7ff;
+}
+
+body.is-synthese-space #armatureLinkToggle,
+body.is-global-space #armatureLinkToggle,
+body.planning-sync-embedded #armatureLinkToggle {
+  display: none !important;
+}
+
+/* Les boutons de réglage n'apparaissent qu'avec « Editer » actif : Durées et Lier armatures en
+   Structure, Lien Structure, Par étage et Paramètre en Synthèse. */
+body:not(.planning-editing-enabled) #durationDefaultsToggle,
+body:not(.planning-editing-enabled) #armatureLinkToggle,
+body:not(.planning-editing-enabled) #structureLinkToggle,
+body:not(.planning-editing-enabled) #syntheseLayoutToggle,
+body:not(.planning-editing-enabled) #syntheseParametreToggle {
+  display: none !important;
+}
+
+/* « Global » est hors du bloc des filtres, juste à gauche de la section « Service » : il garde sa
+   largeur quand le bandeau est plein. */
+#toolbar > .planning-global-toggle {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+/* Fenêtre « Lier armatures » : une section par zone, un tableau N° / armature / coffrage /
+   état. Couleurs fixées comme « Lien Structure » (Grist impose son thème au widget). */
+.armature-link-dialog {
+  width: min(1100px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  border: 1px solid #bcc9d6;
+  border-radius: 8px;
+  padding: 18px;
+  color: #1f2937;
+  background: #ffffff;
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.24);
+  color-scheme: light;
+}
+
+.armature-link-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.armature-link-dialog::backdrop {
+  background: rgba(15, 23, 42, 0.35);
+}
+
+.armature-link-dialog__header,
+.armature-link-dialog__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.armature-link-dialog h3 {
+  margin: 0;
+  color: #004990;
+}
+
+.armature-link-dialog__close {
+  border: 0;
+  background: transparent;
+  color: #475569;
+  font-size: 24px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.armature-link-dialog__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.armature-link-dialog__toolbar button,
+.armature-link-dialog__save {
+  padding: 5px 12px;
+  border: 1px solid #b7c7d9;
+  border-radius: 4px;
+  background: #ffffff;
+  color: #23415f;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+/* « Enregistrer » est bleu ; « Lier automatiquement » est blanc comme les autres boutons, et bleu
+   tant que ses propositions sont en place (bascule, aria-pressed). */
+.armature-link-dialog__footer .armature-link-dialog__save,
+.armature-link-dialog__toolbar .armature-link-dialog__auto.is-active {
+  border-color: #004990;
+  background: #004990;
+  color: #ffffff !important;
+}
+
+.armature-link-dialog__toolbar button:hover:not(:disabled):not(.is-active) {
+  border-color: #7fa7cf;
+  background: #f1f7ff;
+}
+
+.armature-link-dialog__toolbar button:disabled,
+.armature-link-dialog__save:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.armature-link-dialog__filter,
+.armature-link-dialog__zone {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: #334155;
+}
+
+.armature-link-dialog__zone {
+  font-weight: 700;
+}
+
+.armature-link-dialog__zone select {
+  min-width: 180px;
+  max-width: 320px;
+  padding: 4px 6px;
+  border: 1px solid #aebdca;
+  border-radius: 4px;
+  background: #ffffff;
+  color: #1f2937;
+  font-weight: 600;
+}
+
+.armature-link-dialog__status,
+.armature-link-dialog__summary {
+  margin: 0;
+  color: #475569;
+  font-size: 13px;
+}
+
+.armature-link-dialog__status.is-error {
+  color: #b42318;
+  font-weight: 600;
+}
+
+.armature-link-dialog__status[hidden] {
+  display: none;
+}
+
+.armature-link-dialog__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.armature-link-zone[hidden] {
+  display: none;
+}
+
+.armature-link-zone-name {
+  margin: 0 0 4px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #004990;
+}
+
+.armature-link-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.armature-link-table th {
+  padding: 4px 6px;
+  background: #333333;
+  color: #ffffff;
+  font-weight: 700;
+  text-align: left;
+}
+
+.armature-link-table th:nth-child(1) { width: 80px; }
+.armature-link-table th:nth-child(3) { width: 34%; }
+.armature-link-table th:nth-child(4) { width: 24%; }
+
+.armature-link-row td {
+  padding: 3px 6px;
+  border-bottom: 1px solid #e5e7eb;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.armature-link-row[hidden] {
+  display: none;
+}
+
+.armature-link-select {
+  width: 100%;
+  max-width: 100%;
+  font-size: 12px;
+  color: #1f2937;
+  background: #ffffff;
+}
+
+.armature-link-state-text {
+  display: block;
+  font-weight: 600;
+}
+
+.armature-link-warning {
+  display: block;
+  margin-top: 2px;
+  color: #b45309;
+  font-size: 12px;
+}
+
+.armature-link-warning[hidden] {
+  display: none;
+}
+
+.armature-link-row.is-linked .armature-link-state-text { color: #15803d; }
+.armature-link-row.is-free .armature-link-state-text { color: #6b7280; font-weight: 400; }
+.armature-link-row.is-proposed { background: #eff6ff; }
+.armature-link-row.is-proposed .armature-link-state-text { color: #1d4ed8; }
+.armature-link-row.is-changed { background: #fff7ed; }
+.armature-link-row.is-changed .armature-link-state-text { color: #c2410c; }
+
+/* Sélection (clic, CTRL + clic) : la ligne se choisit en cliquant hors de sa liste. */
+.armature-link-row td:not(.armature-link-choice) {
+  cursor: pointer;
+  user-select: none;
+}
+
+.armature-link-row.is-selected td {
+  background: #dbeafe;
+}
+
+.armature-link-row.is-selected td:first-child {
+  box-shadow: inset 4px 0 0 #004990;
 }
 
 /* Fenêtre « Lien Structure » : pour chaque zone, les étages de Synthese à gauche et les
