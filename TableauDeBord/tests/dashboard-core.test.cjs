@@ -479,6 +479,19 @@ test("MS Project : sans zone, le coffrage garde son propre lien même avec des a
   assert.deepEqual(part(rows, "100", "msProjectLink"), { done: 1, total: 2 });
 });
 
+// Planning Projet écrit « Manuelle » dans Ligne_planning quand la date de démarrage est saisie
+// à la main, sans tâche MS Project. Décision de l'utilisateur : la ligne compte comme liée.
+test("MS Project : une date de démarrage saisie à la main (« Manuelle ») compte comme liée", () => {
+  const rows = build({
+    planning: [
+      planningDoc("Alpha", "COFFRAGE", "Z1", "", { Ligne_planning: "Manuelle" }),
+      planningDoc("Alpha", "ARMATURES", "Z1", "2", { Ligne_planning: "Manuelle" }),
+      planningDoc("Alpha", "NDC", "Z1", ""),
+    ],
+  });
+  assert.deepEqual(part(rows, "100", "msProjectLink"), { done: 2, total: 3 });
+});
+
 test("budget : intégré dès qu'un montant est saisi, ventilé quand il est réparti sur au moins deux chapitres", () => {
   const cases = [
     ["aucune ligne", [], { integrated: false, spread: false }, "none"],

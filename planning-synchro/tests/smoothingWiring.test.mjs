@@ -152,6 +152,7 @@ function makeHarness() {
     updatePlanningDurations: async () => {},
     loadPersistedViewport: () => null,
     persistViewport: () => {},
+    viewportPersister: { schedule: () => {}, flush: () => {} },
     captureChargeScroll: () => () => {},
     updateViewSwitchVisibility: () => {},
     applyTopView: () => log.push(["applyTopView"]),
@@ -326,25 +327,29 @@ test("controleur du lissage : loadProjectRow relit la ligne Projets2 FRAICHE", a
 
 // --- bornes de la frise et taches lissees plus tot ------------------------------
 
-// Le planning de A tient en mars 2027 ; un lissage peut avancer des taches en
-// 2025 : la frise doit s'ouvrir jusque-la pour qu'on puisse y naviguer.
+// Le planning de A tient en mars 2027 ; un lissage peut avancer des taches bien
+// avant : la frise doit s'ouvrir jusque-la pour qu'on puisse y naviguer. Depuis
+// le minimum de navigation (aujourd'hui -2 ans / +2 ans, horloge reelle), les
+// mois lisses doivent tomber AU-DELA de ce minimum pour elargir quoi que ce soit :
+// 2000 et 2099, hors de portee pour longtemps.
 test("chargement : les mois lisses avant le planning elargissent les bornes de la frise", async () => {
   const { api, env } = makeHarness();
-  env.smoothedBounds = { startDate: "2025-06-01", endDate: "2027-03-31" };
+  env.smoothedBounds = { startDate: "2000-06-01", endDate: "2027-03-31" };
   await api.loadProject(PROJECT_A);
-  assert.equal(env.controllerBounds.at(-1).startDate, "2025-06-01");
+  assert.equal(env.controllerBounds.at(-1).startDate, "2000-06-01");
 });
 
 test("lissage enregistre apres le chargement : la frise s'elargit, sans jamais retrecir", async () => {
   const { api, env } = makeHarness();
   await api.loadProject(PROJECT_A);
   const loaded = env.controllerBounds.at(-1);
-  assert.ok(loaded.startDate > "2026-01-01", loaded.startDate);
+  assert.ok(loaded.startDate > "2000-06-01", loaded.startDate);
+  assert.ok(loaded.endDate < "2099-03-31", loaded.endDate);
 
-  // Les mois lisses vont jusqu'a la fin de mars : la fin s'aligne aussi.
-  env.smoothedBounds = { startDate: "2025-06-01", endDate: "2027-03-31" };
+  // Les mois lisses vont jusqu'a la fin de mars 2099 : la fin s'aligne aussi.
+  env.smoothedBounds = { startDate: "2000-06-01", endDate: "2099-03-31" };
   api.widenForSmoothing();
-  assert.deepEqual(env.setBounds, [{ startDate: "2025-06-01", endDate: "2027-03-31" }]);
+  assert.deepEqual(env.setBounds, [{ startDate: "2000-06-01", endDate: "2099-03-31" }]);
 
   // Un lissage moins etendu ensuite (ou supprime) : rien ne retrecit sous les
   // yeux de l'utilisateur ; le prochain chargement repart des donnees.

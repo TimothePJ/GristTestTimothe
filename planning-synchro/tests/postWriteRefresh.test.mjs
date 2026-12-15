@@ -134,11 +134,12 @@ const BLOCK_HEADERS = [
   "function readAllTimeSegmentRows(payload) {",
   "function projectRegistrySignature(projects) {",
   "function planningRowsSignature(rows, columns, durationsOnly) {",
+  "function resolveChargeRefreshTables(changedTables, inFlight, timeSegmentTableName, planningProjectTableName) {",
   "function classifyContextSignal(tables, timeSegmentTableName, projectsTableName, planningProjectTableName) {",
   "  function teardown() {",
   "  async function loadProject(project) {",
   "  async function projectCatalogHasChanged() {",
-  "  async function refreshChargeUnlessCatalogChanged() {",
+  "  async function refreshChargeUnlessCatalogChanged(tables = null) {",
   "  function handleContextTablesChanged(signal) {",
 ];
 
@@ -239,6 +240,8 @@ async function mount({ segmentRows, planningRows = [], projectTeamRows = [], cha
   };
   const chargeRenders = [];
   const setBoundsCalls = [];
+  // Bornes recues par le controleur de la frise a sa creation (loadProject).
+  const controllerCreationBounds = [];
   const pendingFetches = [];
   // Appels recus par le faux controleur du lissage (dates manuelles).
   const smoothingCalls = { setProjectData: [], setManualDates: [] };
@@ -275,20 +278,31 @@ async function mount({ segmentRows, planningRows = [], projectTeamRows = [], cha
   let deferFetches = false;
   const heldFetches = [];
 
-  const fetchProjectData = ({ name, number }) => {
+  // Tables demandees a chaque relecture (option `only` du vrai service).
+  const fetchOnly = [];
+  const fetchProjectData = ({ name, number }, { only = null } = {}) => {
     calls.fetchProjectData += 1;
+    fetchOnly.push(only ? { ...only } : null);
+    // Comme le vrai service : une table non demandee n'est pas relue (null).
+    const readPlanning = !only || Boolean(only.planning);
+    const readTimeSegment = !only || Boolean(only.timeSegment);
+    const readPeople = !only;
     // Instantane pris a l'APPEL : une reponse rendue plus tard porte donc l'etat
     // de la base au moment ou la requete est partie, comme un vrai aller-retour.
     const all = remoteRows.map((row) => ({ ...row }));
     const payload = {
-      planningRows: remotePlanningRows.map((row) => ({ ...row })),
-      timeSegmentRows: all.filter((row) => String(row[SEGMENT_COLUMNS.projectNumber]) === String(number)),
-      projectTeamRows: remoteProjectTeamRows
-        .filter((row) => String(row[TEAM_COLUMNS.projectNumber]) === String(number))
-        .map((row) => ({ ...row })),
-      teamRows: [],
-      timeOutRows: [],
-      allTimeSegmentRows: all,
+      planningRows: readPlanning ? remotePlanningRows.map((row) => ({ ...row })) : null,
+      timeSegmentRows: readTimeSegment
+        ? all.filter((row) => String(row[SEGMENT_COLUMNS.projectNumber]) === String(number))
+        : null,
+      projectTeamRows: readPeople
+        ? remoteProjectTeamRows
+          .filter((row) => String(row[TEAM_COLUMNS.projectNumber]) === String(number))
+          .map((row) => ({ ...row }))
+        : null,
+      teamRows: readPeople ? [] : null,
+      timeOutRows: readPeople ? [] : null,
+      allTimeSegmentRows: readTimeSegment ? all : null,
       _requested: { name, number },
     };
 
@@ -452,6 +466,7 @@ async function mount({ segmentRows, planningRows = [], projectTeamRows = [], cha
     updatePlanningDurations,
     loadPersistedViewport: () => null,
     persistViewport: () => {},
+    viewportPersister: { schedule: () => {}, flush: () => {} },
     captureChargeScroll: () => () => {},
     updateViewSwitchVisibility: () => {},
     applyTopView: () => {},
@@ -495,6 +510,7 @@ async function mount({ segmentRows, planningRows = [], projectTeamRows = [], cha
       getUiState: () => ({ visibleLabels: null, knownLabels: null, granularity: "month" }),
     }),
     createSyncController: ({ bounds }) => {
+      controllerCreationBounds.push(bounds);
       let activeBounds = bounds;
       return {
         bindToolbar: () => {},
@@ -593,8 +609,10 @@ async function mount({ segmentRows, planningRows = [], projectTeamRows = [], cha
       projectCatalogBroken = true;
     },
     calls,
+    fetchOnly,
     chargeRenders,
     setBoundsCalls,
+    controllerCreationBounds,
     flush,
     setEditMode: (value) => {
       editModeEnabled = value;
@@ -624,6 +642,7 @@ async function mount({ segmentRows, planningRows = [], projectTeamRows = [], cha
       });
       chargeRenders.length = 0;
       setBoundsCalls.length = 0;
+      fetchOnly.length = 0;
     },
     lastChargeRender: () => chargeRenders[chargeRenders.length - 1] || null,
   };
@@ -688,6 +707,9 @@ test("l'ecriture est appliquee EN LOCAL : aucun rechargement du projet", async (
   assert.equal(h.calls.teardown, 0);
 });
 
+// Depuis le minimum de navigation (aujourd'hui -2 ans / +2 ans), un mois « hors
+// des bornes » doit etre au-dela de ce minimum : 2099, hors de portee de
+// l'horloge reelle pour longtemps.
 test("un mois cree hors des bornes elargit la frise partagee", async () => {
   const h = await mount();
   h.setEditMode(true);
@@ -696,14 +718,42 @@ test("un mois cree hors des bornes elargit la frise partagee", async () => {
   await h.getEditingOptions().onChanged({
     type: "create",
     segmentId: 78,
-    monthKey: "2027-03",
+    monthKey: "2099-03",
     workerName: "Chloe",
     effectif: 6,
   });
   await h.flush();
 
   assert.equal(h.calls.setBounds, 1, "sans cela le controleur ecreterait la fenetre avant la barre creee");
-  assert.equal(h.setBoundsCalls[0].endDate, "2027-03-31");
+  assert.equal(h.setBoundsCalls[0].endDate, "2099-03-31");
+});
+
+// LE CAS FNV (2026-12-15) : des segments sur deux mois et un planning sans
+// aucune date. La frise s'enfermait dans ces deux mois. Desormais elle va au
+// moins de deux ans avant aujourd'hui a deux ans apres — mais la fenetre
+// d'ouverture, elle, reste calee sur les donnees, exactement comme avant.
+test("planning sans date et segments sur deux mois : la frise va de -2 ans a +2 ans, l'ouverture reste sur les donnees", async () => {
+  const h = await mount({ planningRows: [] });
+
+  const now = new Date();
+  const shiftYears = (years) => {
+    const lastDay = new Date(now.getFullYear() + years, now.getMonth() + 1, 0).getDate();
+    return [
+      now.getFullYear() + years,
+      String(now.getMonth() + 1).padStart(2, "0"),
+      String(Math.min(now.getDate(), lastDay)).padStart(2, "0"),
+    ].join("-");
+  };
+
+  const bounds = h.controllerCreationBounds.at(-1);
+  assert.ok(bounds, "le controleur a bien recu des bornes");
+  assert.ok(bounds.startDate <= shiftYears(-2), `debut ${bounds.startDate} apres aujourd'hui - 2 ans`);
+  assert.ok(bounds.endDate >= shiftYears(2), `fin ${bounds.endDate} avant aujourd'hui + 2 ans`);
+
+  // Segments du projet : septembre et octobre 2026. Ouverture inchangee : au
+  // debut des donnees, sur leur seule etendue (61 jours).
+  assert.equal(h.lastChargeRender()?.viewport?.firstVisibleDate, "2026-09-01");
+  assert.equal(h.lastChargeRender()?.viewport?.visibleDays, 61);
 });
 
 test("le VRAI controleur n'atteint le mois cree qu'apres setBounds", async () => {
@@ -1698,4 +1748,79 @@ test("charge lissee — le premier rendu du board recoit le decalage de charge d
 test("charge lissee — en « Non lissé » (null), le board recoit null : charge d'origine", async () => {
   const h = await mount({ planningRows: initialPlanningRows() });
   assert.equal(h.chargeRenders[0].chargeShift, null);
+});
+
+// --- 4. la relecture en place ne relit QUE les tables annoncees -------------------
+//
+// Avant : chaque signal relisait les six tables du projet (Planning_Projet, la
+// plus grosse, TimeSegment deux fois, ProjectTeam, Team, Time-Out), alors que ce
+// chemin ne se sert que des trois premieres, et seulement de celles qui ont bouge.
+
+test("signal TimeSegment : seule TimeSegment est relue, et le changement s'affiche", async () => {
+  const h = await mount({ planningRows: initialPlanningRows() });
+  h.reset();
+  h.setRemoteRows([
+    ...h.getRemoteRows(),
+    segmentRow({ id: 56, name: "Eve", monthKey: "2026-10", effectif: 2, allocationDays: 22 }),
+  ]);
+
+  h.api.handleContextTablesChanged({ tables: [TIME_SEGMENT_TABLE] });
+  await h.flush();
+
+  assert.deepEqual(h.fetchOnly, [{ timeSegment: true, planning: false }]);
+  assert.ok(workerNames(h.lastChargeRender()).includes("Eve"));
+  assert.equal(h.calls.reconcileAndLoad, 0);
+});
+
+test("signal Planning_Projet : seule Planning_Projet est relue, les segments restent", async () => {
+  const h = await mount({ planningRows: initialPlanningRows() });
+  h.reset();
+
+  h.api.handleContextTablesChanged({ tables: [PLANNING_TABLE] });
+  await h.flush();
+
+  assert.deepEqual(h.fetchOnly, [{ timeSegment: false, planning: true }]);
+  assert.equal(h.calls.chargeRender, 0, "rien n'a change : pas de redessin");
+  assert.equal(h.calls.reconcileAndLoad, 0, "et surtout pas de rechargement complet");
+});
+
+test("signal Projets2 seul, catalogue inchange : aucune relecture du plan de charge", async () => {
+  // Le relais reecrit une colonne de signal de Projets2 a chaque ecriture.
+  const h = await mount();
+  h.reset();
+
+  h.api.handleContextTablesChanged({ tables: [PROJECTS_TABLE] });
+  await h.flush();
+
+  assert.equal(h.calls.fetchProjectCatalog, 1, "le catalogue est verifie");
+  assert.equal(h.calls.fetchProjectData, 0, "rien d'autre n'est relu");
+  assert.equal(h.calls.reconcileAndLoad, 0);
+});
+
+test("deux signaux qui se chevauchent : la relecture qui gagne reprend les tables de l'autre", async () => {
+  const h = await mount({ planningRows: initialPlanningRows() });
+  h.reset();
+  h.deferFetches(true);
+
+  h.setRemoteRows([
+    ...h.getRemoteRows(),
+    segmentRow({ id: 57, name: "Fred", monthKey: "2026-10", effectif: 3, allocationDays: 22 }),
+  ]);
+  h.api.handleContextTablesChanged({ tables: [TIME_SEGMENT_TABLE] });
+  await h.flush();
+  h.api.handleContextTablesChanged({ tables: [PLANNING_TABLE] });
+  await h.flush();
+
+  assert.deepEqual(h.fetchOnly, [
+    { timeSegment: true, planning: false },
+    // La seconde rend la premiere caduque : elle relit aussi TimeSegment.
+    { timeSegment: true, planning: true },
+  ]);
+
+  await h.resolveFetch(0); // reponse depassee : jetee
+  await h.resolveFetch(1);
+  assert.ok(
+    workerNames(h.lastChargeRender()).includes("Fred"),
+    "le segment annonce par le premier signal n'est pas perdu"
+  );
 });

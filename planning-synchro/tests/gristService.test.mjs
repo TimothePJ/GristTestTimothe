@@ -873,3 +873,68 @@ test("updateProjectSmoothing : le lot traverse la couche de contexte partagee", 
     globalThis.window = previousWindow;
   }
 });
+
+// --- relecture en place : seulement les tables demandees (option `only`) ------
+
+test("fetchProjectData only TimeSegment : les deux lectures TimeSegment, rien d'autre", async () => {
+  const previousWindow = globalThis.window;
+  const { docApi, calls } = contextPatchedDocApi(CROSS_PROJECT_ROWS);
+  globalThis.window = { grist: { docApi } };
+
+  try {
+    const service = await importFreshService("fetch-project-data-only-time-segment");
+    const data = await service.fetchProjectData(
+      { name: "Peu importe", number: "1111" },
+      { only: { timeSegment: true, planning: false } }
+    );
+    assert.deepEqual(calls.map((call) => call.tableName), ["TimeSegment", "TimeSegment"]);
+    assert.deepEqual(data.timeSegmentRows.map((row) => row.id), [1, 3]);
+    assert.equal(data.allTimeSegmentRows.length, 3, "la barre garde toute la table");
+    assert.equal(data.planningRows, null, "Planning_Projet non relue");
+    assert.equal(data.projectTeamRows, null);
+    assert.equal(data.teamRows, null);
+    assert.equal(data.timeOutRows, null);
+  } finally {
+    globalThis.window = previousWindow;
+  }
+});
+
+test("fetchProjectData only Planning_Projet : une seule lecture", async () => {
+  const previousWindow = globalThis.window;
+  const { docApi, calls } = contextPatchedDocApi(CROSS_PROJECT_ROWS);
+  globalThis.window = { grist: { docApi } };
+
+  try {
+    const service = await importFreshService("fetch-project-data-only-planning");
+    const data = await service.fetchProjectData(
+      { name: "Peu importe", number: "1111" },
+      { only: { timeSegment: false, planning: true } }
+    );
+    assert.deepEqual(calls.map((call) => call.tableName), ["Planning_Projet"]);
+    assert.ok(Array.isArray(data.planningRows));
+    assert.equal(data.timeSegmentRows, null);
+    assert.equal(data.allTimeSegmentRows, null);
+  } finally {
+    globalThis.window = previousWindow;
+  }
+});
+
+test("fetchProjectData sans only (chargement d'un projet) : toutes les tables, comme avant", async () => {
+  const previousWindow = globalThis.window;
+  const { docApi, calls } = contextPatchedDocApi(CROSS_PROJECT_ROWS);
+  globalThis.window = { grist: { docApi } };
+
+  try {
+    const service = await importFreshService("fetch-project-data-all");
+    const data = await service.fetchProjectData({ name: "Peu importe", number: "1111" });
+    const tables = new Set(calls.map((call) => call.tableName));
+    ["Planning_Projet", "TimeSegment", "ProjectTeam", "Team"].forEach((table) => {
+      assert.ok(tables.has(table), `${table} relue`);
+    });
+    assert.ok(Array.isArray(data.planningRows));
+    assert.ok(Array.isArray(data.projectTeamRows));
+    assert.ok(Array.isArray(data.teamRows));
+  } finally {
+    globalThis.window = previousWindow;
+  }
+});

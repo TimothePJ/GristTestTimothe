@@ -16,6 +16,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   unionDateBounds,
+  buildMinimumNavigationBounds,
   resolveChargeBounds,
   resolveChargePaneVisibility,
   resolveViewportAnchorDate,
@@ -45,36 +46,71 @@ test("unionDateBounds : garde le debut le plus tot et la fin la plus tard", () =
 
 // --- resolveChargeBounds -----------------------------------------------------
 
-test("resolveChargeBounds : segments seuls -> les bornes des segments", () => {
+// Minimum de navigation (2026-12-15) : quelles que soient les donnees, la frise
+// va AU MOINS de deux ans avant aujourd'hui a deux ans apres. Avant, elle se
+// refermait sur les seules donnees : FNV (planning sans aucune date, segments de
+// novembre a fevrier) etait enferme dans 4 mois, impossible d'aller poser un
+// segment en octobre ou en mars.
+const MINIMUM_BOUNDS = { startDate: "2024-09-16", endDate: "2028-09-16" };
+
+test("buildMinimumNavigationBounds : deux ans avant aujourd'hui, deux ans apres", () => {
+  assert.deepEqual(buildMinimumNavigationBounds(TODAY), MINIMUM_BOUNDS);
+});
+
+// Un 29 fevrier n'existe pas deux ans plus tot ni deux ans plus tard : on retombe
+// sur le 28, jamais sur un 1er mars ni une date invalide.
+test("buildMinimumNavigationBounds : un 29 fevrier retombe sur le 28", () => {
+  assert.deepEqual(buildMinimumNavigationBounds("2028-02-29"), {
+    startDate: "2026-02-28",
+    endDate: "2030-02-28",
+  });
+});
+
+test("buildMinimumNavigationBounds : un todayIso illisible retombe sur l'horloge, jamais sur des bornes cassees", () => {
+  const bounds = buildMinimumNavigationBounds("pas-une-date");
+  assert.match(bounds.startDate, /^\d{4}-\d{2}-\d{2}$/);
+  assert.match(bounds.endDate, /^\d{4}-\d{2}-\d{2}$/);
+  assert.ok(bounds.startDate < bounds.endDate);
+});
+
+// LE CAS FNV : des segments sur quelques mois, un planning sans date. La frise
+// ne se referme plus sur ces quelques mois.
+test("resolveChargeBounds : des segments sur quelques mois -> la frise va quand meme de -2 ans a +2 ans", () => {
   assert.deepEqual(
     resolveChargeBounds({ segmentBounds: SEGMENT_BOUNDS, planBounds: null, todayIso: TODAY }),
-    SEGMENT_BOUNDS
+    MINIMUM_BOUNDS
   );
 });
 
-// LE CAS DU BUG : aucun segment, mais un planning. La frise doit couvrir les
-// phases — c'est la que l'utilisateur voudra poser son premier segment.
-test("resolveChargeBounds : sans segment, la frise couvre les phases du planning", () => {
-  assert.deepEqual(
-    resolveChargeBounds({ segmentBounds: null, planBounds: PLAN_BOUNDS, todayIso: TODAY }),
-    PLAN_BOUNDS
-  );
-});
-
-test("resolveChargeBounds : segments ET planning -> l'union des deux", () => {
+test("resolveChargeBounds : un planning dans les deux ans -> toujours le minimum de -2 ans a +2 ans", () => {
   assert.deepEqual(
     resolveChargeBounds({ segmentBounds: SEGMENT_BOUNDS, planBounds: PLAN_BOUNDS, todayIso: TODAY }),
-    { startDate: "2027-01-15", endDate: "2027-05-31" }
+    MINIMUM_BOUNDS
   );
 });
 
-// Cas degenere : une equipe affectee, mais ni segment ni phase datable. Sans ce
-// repli les bornes se refermaient sur ~31 jours figes — un seul mois atteignable,
-// pan impossible, donc un premier segment impossible a poser ailleurs que la.
-test("resolveChargeBounds : ni segment ni phase -> aujourd'hui plus ou moins un an", () => {
+// Le minimum ne remplace pas les donnees, il s'y ajoute : un planning qui
+// commence plus tot ou des segments qui finissent plus tard ouvrent la frise
+// jusqu'a eux, comme avant.
+test("resolveChargeBounds : des donnees au-dela des deux ans elargissent encore la frise", () => {
+  assert.deepEqual(
+    resolveChargeBounds({
+      segmentBounds: { startDate: "2027-02-01", endDate: "2030-05-31" },
+      planBounds: { startDate: "2023-01-15", endDate: "2027-04-10" },
+      todayIso: TODAY,
+    }),
+    { startDate: "2023-01-15", endDate: "2030-05-31" }
+  );
+});
+
+// Cas degenere : une equipe affectee, mais ni segment ni phase datable. Sans
+// borne les donnees se refermaient sur ~31 jours figes — un seul mois
+// atteignable, pan impossible, donc un premier segment impossible a poser
+// ailleurs que la. Le minimum de deux ans couvre ce cas aussi.
+test("resolveChargeBounds : ni segment ni phase -> aujourd'hui plus ou moins deux ans", () => {
   assert.deepEqual(
     resolveChargeBounds({ segmentBounds: null, planBounds: null, todayIso: TODAY }),
-    { startDate: "2025-09-16", endDate: "2027-09-16" }
+    MINIMUM_BOUNDS
   );
 });
 

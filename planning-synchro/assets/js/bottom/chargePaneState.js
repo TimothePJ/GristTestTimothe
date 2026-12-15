@@ -18,13 +18,16 @@
 //
 // Module PUR : aucun DOM, aucun appel Grist. Testable sous `node --test`.
 
-import { normalizeIsoDate, shiftIsoDateValue } from "../viewport/normalize.js";
+import { normalizeIsoDate } from "../viewport/normalize.js";
 
-// Demi-largeur du repli temporel, en jours, quand un projet n'offre AUCUNE date
-// (ni segment, ni phase datable). Assez large pour que tout mois raisonnable
-// reste atteignable a la molette ou au glisser, sans quoi le premier segment ne
-// pourrait se poser que dans la fenetre ou l'on est tombe.
-const FALLBACK_BOUNDS_RADIUS_DAYS = 365;
+// Etendue MINIMALE de la frise, en annees de part et d'autre d'aujourd'hui
+// (2026-12-15). Les bornes se refermaient sur les seules donnees du projet :
+// FNV (planning sans aucune date, segments de novembre a fevrier) enfermait
+// l'utilisateur dans 4 mois, impossible d'aller poser un segment en octobre ou
+// en mars. Quelles que soient les donnees, on peut desormais aller au moins de
+// deux ans avant aujourd'hui a deux ans apres ; des donnees plus lointaines
+// elargissent encore, comme avant.
+const MIN_NAVIGATION_YEARS = 2;
 
 function todayIsoDate() {
   const now = new Date();
@@ -46,22 +49,40 @@ export function unionDateBounds(a, b) {
   };
 }
 
-// Bornes de la frise partagee : l'union du previsionnel (TimeSegment) et des
-// phases du planning. Sans ni l'un ni l'autre, on ouvre une fenetre large autour
-// d'aujourd'hui plutot que de se refermer sur le mois courant.
-//
-// `todayIso` est INJECTE pour que le repli soit testable ; une valeur illisible
+// Meme jour, `years` annees plus tot ou plus tard. Un 29 fevrier sans equivalent
+// retombe sur le dernier jour du mois (le 28), jamais sur le 1er mars.
+function shiftIsoDateByYears(isoDate, years) {
+  const [year, month, day] = isoDate.split("-").map(Number);
+  const targetYear = year + years;
+  const lastDayOfMonth = new Date(targetYear, month, 0).getDate();
+  return [
+    String(targetYear).padStart(4, "0"),
+    String(month).padStart(2, "0"),
+    String(Math.min(day, lastDayOfMonth)).padStart(2, "0"),
+  ].join("-");
+}
+
+// Etendue minimale de la frise : aujourd'hui moins deux ans -> plus deux ans.
+// `todayIso` est INJECTE pour que la regle soit testable ; une valeur illisible
 // retombe sur l'horloge reelle, jamais sur des bornes vides (elles empecheraient
 // tout deplacement dans la frise).
-export function resolveChargeBounds({ segmentBounds, planBounds, todayIso } = {}) {
-  const union = unionDateBounds(segmentBounds || null, planBounds || null);
-  if (union) return union;
-
-  const anchor = normalizeIsoDate(todayIso) || todayIsoDate();
+export function buildMinimumNavigationBounds(todayIso) {
+  const today = normalizeIsoDate(todayIso) || todayIsoDate();
   return {
-    startDate: shiftIsoDateValue(anchor, -FALLBACK_BOUNDS_RADIUS_DAYS),
-    endDate: shiftIsoDateValue(anchor, FALLBACK_BOUNDS_RADIUS_DAYS),
+    startDate: shiftIsoDateByYears(today, -MIN_NAVIGATION_YEARS),
+    endDate: shiftIsoDateByYears(today, MIN_NAVIGATION_YEARS),
   };
+}
+
+// Bornes de la frise partagee : l'union du previsionnel (TimeSegment), des
+// phases du planning et de l'etendue minimale autour d'aujourd'hui. Un projet
+// sans aucune date (ni segment, ni phase) n'a donc plus besoin de repli : le
+// minimum lui ouvre deja deux ans de part et d'autre d'aujourd'hui.
+export function resolveChargeBounds({ segmentBounds, planBounds, todayIso } = {}) {
+  return unionDateBounds(
+    unionDateBounds(segmentBounds || null, planBounds || null),
+    buildMinimumNavigationBounds(todayIso)
+  );
 }
 
 // Ce que le pane bas montre :

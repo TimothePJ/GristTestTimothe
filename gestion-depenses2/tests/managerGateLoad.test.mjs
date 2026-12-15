@@ -93,6 +93,10 @@ function mount({ gate, onFetch = () => {}, buildExpenseDataImpl = buildExpenseDa
     syncStateToProjectStart: () => {},
     setChargePlanRangeStartDate: () => {},
     captureAppScroll: () => () => {},
+    // Rafraichissement cible et facturation par projet (cf. targetedRefresh.test.mjs).
+    bindAvancementRefresh: () => {},
+    loadData: async () => true,
+    normalizeAvancementIdentifier: (value) => String(value ?? "").trim(),
     renderApp: () => {
       order.push("renderApp");
       calls.renderApp += 1;
@@ -106,6 +110,7 @@ function mount({ gate, onFetch = () => {}, buildExpenseDataImpl = buildExpenseDa
       "let cachedProjectRows = null;",
       "let planningManagementHover = null;",
       "let lastRenderedProjectId = null;",
+      "let lastProjectDataTables = null;",
       extractFunction("showClosedManagerGate"),
       extractFunction("performLoadData"),
       "globalThis.__api = { performLoadData, showClosedManagerGate };",

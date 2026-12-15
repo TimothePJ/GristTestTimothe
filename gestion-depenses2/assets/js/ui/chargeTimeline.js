@@ -641,27 +641,60 @@ function renderTrackGrid(
   `;
 }
 
-function getVisibleSlotRange(startAt, endAt, visibleSlots) {
-  let firstSlot = null;
-  let lastSlot = null;
-
-  for (const slot of visibleSlots) {
-    if (startAt < slot.endAt && endAt > slot.startAt) {
-      if (!firstSlot) {
-        firstSlot = slot;
-      }
-      lastSlot = slot;
-    }
+// Premiere et derniere case touchees par [startAt, endAt[. Les cases sont des
+// demi-journees chronologiques et contigues (buildVisibleSlots) : deux recherches
+// par dichotomie donnent les memes bornes que le parcours de toutes les cases,
+// fait jusqu'ici une fois par barre (plus de 2 000 cases sur 48 mois).
+export function getVisibleSlotRange(startAt, endAt, visibleSlots) {
+  const slots = Array.isArray(visibleSlots) ? visibleSlots : [];
+  // Premiere case qui finit apres startAt.
+  let low = 0;
+  let high = slots.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (slots[middle].endAt > startAt) high = middle;
+    else low = middle + 1;
   }
+  const firstIndex = low;
+  // Derniere case qui commence avant endAt.
+  high = slots.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (slots[middle].startAt < endAt) low = middle + 1;
+    else high = middle;
+  }
+  const lastIndex = low - 1;
 
-  if (!firstSlot || !lastSlot) {
+  if (firstIndex >= slots.length || lastIndex < firstIndex) {
     return null;
   }
 
   return {
-    firstSlot,
-    lastSlot,
+    firstSlot: slots[firstIndex],
+    lastSlot: slots[lastIndex],
   };
+}
+
+// Nombre de taches du planning qui touchent un mois. Toutes les personnes ont les
+// memes mois : le compte se fait une fois par mois et par liste de taches (la
+// liste est reconstruite a chaque chargement, jamais modifiee ensuite), au lieu
+// d'une fois par barre — sur HOTEL DIEU, 1 525 taches pour chacune des barres.
+const planningTaskCountsByTasks = new WeakMap();
+
+export function countPlanningTasksInMonth(planningTasks, monthKey, bounds) {
+  if (!Array.isArray(planningTasks) || planningTasks.length === 0) return 0;
+  let counts = planningTaskCountsByTasks.get(planningTasks);
+  if (!counts) {
+    counts = new Map();
+    planningTaskCountsByTasks.set(planningTasks, counts);
+  }
+  if (!counts.has(monthKey)) {
+    counts.set(
+      monthKey,
+      countPlanningTasksOverlappingRange(planningTasks, bounds.startAt, bounds.endAt)
+    );
+  }
+  return counts.get(monthKey);
 }
 
 function buildVisibleSegmentBars(worker, visibleSlots, options = {}, absenceSet = new Set()) {
@@ -684,10 +717,10 @@ function buildVisibleSegmentBars(worker, visibleSlots, options = {}, absenceSet 
 
       const effectiveDays = getSegmentEffectiveDays(segment);
       const label = segment?.label || `${formatDayValue(effectiveDays)} j`;
-      const planningTaskCount = countPlanningTasksOverlappingRange(
+      const planningTaskCount = countPlanningTasksInMonth(
         planningTasks,
-        bounds.startAt,
-        bounds.endAt
+        segment.monthKey,
+        bounds
       );
       const rawEffectif = segment?.effectifDays ?? null;
       const available = getMonthAvailableDays(segment.monthKey, absenceSet);
@@ -1069,6 +1102,47 @@ function renderTimelineEditToolbar(editModeEnabled) {
   `;
 }
 
+// L'index de surcharge ne depend que des donnees (barres du projet, table
+// TimeSegment complete, absences), jamais du zoom ni de la periode affichee. La
+// navigation (molette, bord des mois dessines, calendrier) le reconstruisait
+// pourtant a chaque redessin. Tout changement de donnees produit un nouvel objet
+// projet (rechargement ou mise a jour locale) ou un nouveau tableau TimeSegment :
+// l'index est alors recalcule.
+const overloadIndexByProject = new WeakMap();
+
+export function getProjectOverloadIndex(project, timelineOptions) {
+  const allSegmentRows = timelineOptions.allTimeSegmentRows || [];
+  const columns = timelineOptions.timeSegmentColumns || {};
+  const segmentsField = timelineOptions.segmentsField;
+  const cacheable = Boolean(project) && typeof project === "object";
+  const cached = cacheable ? overloadIndexByProject.get(project) : null;
+  if (
+    cached &&
+    cached.allSegmentRows === allSegmentRows &&
+    cached.columns === columns &&
+    cached.segmentsField === segmentsField
+  ) {
+    return cached.index;
+  }
+
+  const index = buildMonthOverloadIndex({
+    entries: (project?.workers || []).flatMap((worker) =>
+      (worker?.[segmentsField] || []).map((segment) => ({
+        personName: worker?.name,
+        monthKey: segment?.monthKey,
+      }))
+    ),
+    allSegmentRows,
+    columns,
+    resolveAbsenceSet: (personName) =>
+      (project?.workers || []).find((worker) => worker?.name === personName)?.absenceSet || null,
+  });
+  if (cacheable) {
+    overloadIndexByProject.set(project, { allSegmentRows, columns, segmentsField, index });
+  }
+  return index;
+}
+
 export function renderChargePlanTimeline(dom, project, viewState, options = {}) {
   const timelineOptions = getTimelineOptions(options);
   currentBoardEl = timelineOptions.boardEl || dom?.chargePlanBoard || null;
@@ -1152,18 +1226,7 @@ export function renderChargePlanTimeline(dom, project, viewState, options = {}) 
   // Index de surcharge : un seul balayage de TimeSegment par couple
   // (personne, mois) affiche. Le construire ici et non dans le constructeur de
   // barres evite de rebalayer la table pour chacune des dizaines de barres.
-  timelineOptions.overloadIndex = buildMonthOverloadIndex({
-    entries: (project?.workers || []).flatMap((worker) =>
-      (worker?.[timelineOptions.segmentsField] || []).map((segment) => ({
-        personName: worker?.name,
-        monthKey: segment?.monthKey,
-      }))
-    ),
-    allSegmentRows: timelineOptions.allTimeSegmentRows || [],
-    columns: timelineOptions.timeSegmentColumns || {},
-    resolveAbsenceSet: (personName) =>
-      (project?.workers || []).find((worker) => worker?.name === personName)?.absenceSet || null,
-  });
+  timelineOptions.overloadIndex = getProjectOverloadIndex(project, timelineOptions);
 
   const groupedWorkers = groupWorkersByRole(project?.workers || []);
   const rows = Object.entries(groupedWorkers)
@@ -1288,6 +1351,7 @@ export function showChargePlanDatePicker(
   popoverEl.dataset.visibleYear = String(visibleYear);
   popoverEl.dataset.visibleMonth = String(visibleMonth);
   popoverEl.hidden = false;
+  openChargePlanOverlays.add(popoverEl);
   triggerEl.setAttribute("aria-expanded", "true");
 }
 
@@ -1295,9 +1359,10 @@ export function hideChargePlanDatePicker(boardEl) {
   const popoverEl = boardEl?.querySelector(".charge-plan-date-popover");
   const triggerEl = boardEl?.querySelector(".charge-plan-date-trigger");
   if (popoverEl instanceof HTMLElement) {
-    popoverEl.hidden = true;
+    openChargePlanOverlays.delete(popoverEl);
+    if (!popoverEl.hidden) popoverEl.hidden = true;
   }
-  if (triggerEl instanceof HTMLButtonElement) {
+  if (triggerEl instanceof HTMLButtonElement && triggerEl.getAttribute("aria-expanded") !== "false") {
     triggerEl.setAttribute("aria-expanded", "false");
   }
 }
@@ -1345,9 +1410,29 @@ export function setChargePlanFeedback(boardEl, message = "") {
   feedbackEl.hidden = !feedbackEl.textContent;
 }
 
+// Menus et calendriers de la frise actuellement ouverts. Le defilement de la page
+// ferme tout ce qui est ouvert ; le plus souvent rien ne l'est, et le
+// gestionnaire de defilement (main.js) n'a alors rien a chercher ni a reecrire.
+// Fermer « pour rien » a chaque evenement de defilement relisait le style de la
+// frise entiere (~5 000 elements) : c'etait le premier poste de la navigation.
+const openChargePlanOverlays = new Set();
+
+export function hasOpenChargePlanOverlay() {
+  openChargePlanOverlays.forEach((overlayEl) => {
+    if (!overlayEl.isConnected || overlayEl.hidden) openChargePlanOverlays.delete(overlayEl);
+  });
+  return openChargePlanOverlays.size > 0;
+}
+
 export function hideChargePlanContextMenu(boardEl) {
   const menuEl = boardEl?.querySelector(".charge-plan-context-menu");
   if (!(menuEl instanceof HTMLElement)) {
+    return;
+  }
+
+  openChargePlanOverlays.delete(menuEl);
+  // Deja ferme : la fermeture precedente a tout remis a zero.
+  if (menuEl.hidden) {
     return;
   }
 
@@ -1370,6 +1455,7 @@ export function showChargePlanContextMenu(boardEl, { clientX, clientY, segmentId
   }
 
   menuEl.hidden = false;
+  openChargePlanOverlays.add(menuEl);
   menuEl.dataset.segmentId = String(segmentId);
 
   menuEl.querySelectorAll(".charge-plan-context-action").forEach((actionEl) => {

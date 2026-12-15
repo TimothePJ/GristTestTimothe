@@ -65,6 +65,47 @@ export function persistViewport(viewport, project = null) {
   }
 }
 
+// Enregistrement REGROUPE de la fenetre affichee. Le glisser et la molette
+// changent la fenetre a chaque image : ecrire localStorage a chaque fois
+// reveillait, a chaque image, tous les autres widgets du meme site ouverts dans
+// la page Grist (evenement « storage »), qui partagent le fil d'execution de
+// celui-ci — le glisser en perdait sa fluidite. Seule la derniere fenetre compte :
+// elle est ecrite une fois le geste calme, ou tout de suite (flush) quand le
+// projet change ou que la page se ferme.
+export function createViewportPersister({
+  delayMs = 400,
+  persist = persistViewport,
+  setTimer = (callback, ms) => setTimeout(callback, ms),
+  clearTimer = (timerId) => clearTimeout(timerId),
+} = {}) {
+  let pending = null;
+  let timerId = null;
+
+  function flush() {
+    if (timerId != null) {
+      clearTimer(timerId);
+      timerId = null;
+    }
+    if (!pending) return;
+    const { viewport, project } = pending;
+    pending = null;
+    persist(viewport, project);
+  }
+
+  function schedule(viewport, project = null) {
+    // Fenetre d'un AUTRE projet en attente : elle est ecrite sous son projet.
+    if (pending && pending.project !== project) flush();
+    pending = { viewport, project };
+    if (timerId != null) clearTimer(timerId);
+    timerId = setTimer(() => {
+      timerId = null;
+      flush();
+    }, delayMs);
+  }
+
+  return { schedule, flush };
+}
+
 // --- Mode d'affichage du lissage (graphique des tâches) ---------------------------
 // "raw" (non lissé) | "smoothed" (lissé) | "both" (les deux). Mémorisé dans le
 // navigateur ; valeur absente ou inconnue -> "both". Même garde Node que ci-dessus.

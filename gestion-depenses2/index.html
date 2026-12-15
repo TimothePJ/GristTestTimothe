@@ -4,8 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Gestion des Depenses de Projet</title>
-    <link rel="stylesheet" href="assets/css/variables.css?v=20261208-resp1">
-    <link rel="stylesheet" href="assets/css/styles.css?v=20261208-resp1">
+    <link rel="stylesheet" href="assets/css/variables.css?v=20261214-fluid5">
+    <link rel="stylesheet" href="assets/css/styles.css?v=20261214-fluid5">
 </head>
 <body>
     <div class="header">
@@ -129,11 +129,14 @@
         </div>
     </div>
 
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels"></script>
+    <!-- Versions figees (avec empreinte) : sans version, jsDelivr sert la
+         derniere publiee, et une nouvelle version majeure de Chart.js pourrait
+         casser le widget du jour au lendemain. -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.6.2/dist/chart.umd.min.js" integrity="sha384-wFIO1nJgUOP2XDesMi2Xqyej8+jLnzOfBrJbdvz7Pp+UI88xOiL08fKFupi2KqR0" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js" integrity="sha384-y49Zu59jZHJL/PLKgZPv3k2WI9c0Yp3pWB76V8OBVCb0QBKS8l4Ff3YslzHVX76Y" crossorigin="anonymous"></script>
     <script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
-    <script src="../shared/service-context-core.js?v=20261208-resp1"></script>
-    <script src="../shared/grist-service-context.js?v=20261208-resp1"></script>
+    <script src="../shared/service-context-core.js?v=20261214-fluid5"></script>
+    <script src="../shared/grist-service-context.js?v=20261214-fluid5"></script>
     <script>
       // Contrat explicite des donnees modifiables depuis ce widget. Le test de
       // couverture compare cette liste aux ecritures du service : ajouter un
@@ -182,8 +185,8 @@
         dropdownIds: ["project-select"]
       };
     </script>
-    <script src="../shared/project-mutation-sync-relay.js?v=20261208-resp1"></script>
-    <script type="module" src="assets/js/main.js?v=20261208-resp1"></script>
+    <script src="../shared/project-mutation-sync-relay.js?v=20261214-fluid5"></script>
+    <script type="module" src="assets/js/main.js?v=20261214-fluid5"></script>
 
     <div id="edit-budget-modal" class="modal" style="display: none;">
         <div class="modal-content modal-content--budget">

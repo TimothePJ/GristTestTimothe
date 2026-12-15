@@ -17,6 +17,7 @@ import {
   fetchProjectDataTables,
   getActiveService,
   initGrist,
+  isSameProjectData,
   removeProjectWorker,
   removeTimeSegment,
   saveBudgetChanges,
@@ -48,6 +49,7 @@ import {
   computeChargePlanSelectionFromSlotIndexes,
   getChargePlanSlotIndexAtClientX,
   getChargePlanTrackSlots,
+  hasOpenChargePlanOverlay,
   hideChargePlanContextMenu,
   hideChargePlanDatePicker,
   renderChargePlanTimeline,
@@ -121,6 +123,15 @@ import {
   resolveManagerGate,
 } from "./utils/managerAccess.js";
 import { createManagerGateController } from "./utils/managerGateController.js";
+import {
+  buildAvancementProjectFilter,
+  normalizeIdentifier as normalizeAvancementIdentifier,
+} from "./utils/avancementBilling.js";
+import {
+  buildProjectRowsSignature,
+  buildSectionSignatures,
+} from "./utils/sectionSignatures.js";
+import { createDeferredFirstAnimationPlugin } from "./ui/chartAnimationStart.js";
 
 // Une seule ecriture de segment a la fois : cf. createChargePlanSaveLock.
 // `onStall` : l'ecriture n'a jamais rendu la main, on rend la fenetre fermable
@@ -167,6 +178,17 @@ let expenseDataLoadGeneration = 0;
 let expenseDataRefreshBound = false;
 let expenseDataRefreshUnsubscribers = [];
 let expenseDataRefreshBindToken = 0;
+// Dernier resultat de fetchProjectDataTables : un rafraichissement cible en
+// reprend les tables que les surveillances n'ont pas annoncees modifiees.
+let lastProjectDataTables = null;
+// Surveillance de T_Avancement, filtree sur le projet affiche : reposee quand il
+// change (cf. bindAvancementRefresh).
+let avancementRefreshStop = null;
+let avancementRefreshKey = null;
+// Empreinte des donnees que chaque section a dessinees (cf. renderApp et
+// utils/sectionSignatures.js).
+const renderedSectionSignatures = new Map();
+let chartAnimationStartInstalled = false;
 let managerGateRefreshBound = false;
 let expenseServiceRefreshBound = false;
 let projectActivationRefreshPromise = null;
@@ -257,9 +279,6 @@ function findProjectBySharedSelection(projects = [], projectSelection = "") {
 let chargePlanSyncTraceSequence = 0;
 let lastPlanningAlertsPopupSignature = "";
 let planningAlertsArrivalTimer = null;
-let planningAlertsActivationTimer = null;
-let lastPlanningAlertsActivationAt = 0;
-const PLANNING_ALERTS_ACTIVATION_COOLDOWN_MS = 900;
 
 function roundChargePlanTraceNumber(value, digits = 2) {
   const numericValue = Number(value);
@@ -492,40 +511,25 @@ function schedulePlanningAlertsPopupOnArrival() {
   }, 0);
 }
 
-function isPlanningAlertsPopupOpen() {
-  return Boolean(dom?.planningAlertsModal && !dom.planningAlertsModal.hidden);
-}
-
-function schedulePlanningAlertsPopupOnWidgetActivation({ force = false } = {}) {
-  if (!shouldShowLocalPlanningAlerts()) {
+// L'alerte des retards s'ouvre a deux moments seulement : a l'arrivee sur le
+// widget (ici) et au changement de projet (handleProjectSelectionChange).
+// Revenir sur le widget depuis une autre fenetre ou un autre ecran (focus) ne la
+// rouvre plus. Un widget charge dans un onglet en arriere-plan attend d'etre
+// montre, une seule fois, pour que l'alerte d'arrivee soit vue.
+function schedulePlanningAlertsPopupOnFirstVisibility() {
+  if (typeof document === "undefined" || document.visibilityState !== "hidden") {
+    schedulePlanningAlertsPopupOnArrival();
     return;
   }
 
-  if (typeof document !== "undefined" && document.visibilityState === "hidden") {
-    return;
-  }
-
-  if (isPlanningAlertsPopupOpen()) {
-    return;
-  }
-
-  const now = Date.now();
-  if (!force && now - lastPlanningAlertsActivationAt < PLANNING_ALERTS_ACTIVATION_COOLDOWN_MS) {
-    return;
-  }
-  lastPlanningAlertsActivationAt = now;
-
-  if (planningAlertsActivationTimer != null) {
-    window.clearTimeout(planningAlertsActivationTimer);
-  }
-
-  planningAlertsActivationTimer = window.setTimeout(() => {
-    planningAlertsActivationTimer = null;
-    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+  const handleFirstVisibility = () => {
+    if (document.visibilityState === "hidden") {
       return;
     }
-    showPlanningAlertsPopup({ force: true });
-  }, 0);
+    document.removeEventListener("visibilitychange", handleFirstVisibility);
+    schedulePlanningAlertsPopupOnArrival();
+  };
+  document.addEventListener("visibilitychange", handleFirstVisibility);
 }
 
 function applyEmbeddedPlanningSyncMode() {
@@ -2083,7 +2087,15 @@ function renderAppPreservingScroll() {
 // changement de projet d'une simple relecture.
 let lastRenderedProjectId = null;
 
-function renderApp() {
+// `onlyChangedSections` : rafraichissement d'un projet deja affiche (cf.
+// performLoadData). Seules les sections dont les donnees ont change sont
+// redessinees ; les autres, graphiques compris, restent telles quelles. Sans
+// l'option, tout est redessine.
+function renderApp({ onlyChangedSections = false } = {}) {
+  // Un rendu differe programme par une mise a jour locale serait annule juste
+  // en dessous : sa section est alors redessinee d'office.
+  const deferredRenderWasPending =
+    deferredProjectViewsFrame != null || deferredProjectViewsTimer != null;
   cancelDeferredProjectViewsRender();
   const gate = getManagerGate();
   renderManagerGate(gate);
@@ -2106,6 +2118,7 @@ function renderApp() {
   renderBudgetPreview(dom.budgetLinesContainer, state.newProjectBudgetLines);
 
   if (!selectedProject) {
+    renderedSectionSignatures.clear();
     chargePlanSegmentEditModeEnabled = false;
     cancelDeferredProjectViewsRender();
     clearProjectSummary(dom);
@@ -2120,13 +2133,38 @@ function renderApp() {
     return;
   }
 
-  renderProjectSummary(dom, selectedProject, getProjectBudgetTotal(selectedProject));
-  renderAvancementDashboard(dom.avancementDashboardSection, selectedProject, {
-    onSave: saveProjectAvancementConfig,
+  const signatures = buildSectionSignatures(selectedProject, {
+    allTimeSegmentRows: getAllTimeSegmentRows(),
+    activeService: getActiveService(),
   });
-  renderChargePlanSection(selectedProject);
-  renderPlanningManagementSection(selectedProject);
-  renderDeferredProjectViews(selectedProject);
+  const shouldRender = (section) =>
+    !onlyChangedSections || renderedSectionSignatures.get(section) !== signatures[section];
+  const markRendered = (section) => {
+    renderedSectionSignatures.set(section, signatures[section]);
+  };
+
+  if (shouldRender("summary")) {
+    renderProjectSummary(dom, selectedProject, getProjectBudgetTotal(selectedProject));
+    markRendered("summary");
+  }
+  if (shouldRender("avancement")) {
+    renderAvancementDashboard(dom.avancementDashboardSection, selectedProject, {
+      onSave: saveProjectAvancementConfig,
+    });
+    markRendered("avancement");
+  }
+  if (shouldRender("charge")) {
+    renderChargePlanSection(selectedProject);
+    markRendered("charge");
+  }
+  if (shouldRender("planning")) {
+    renderPlanningManagementSection(selectedProject);
+    markRendered("planning");
+  }
+  if (deferredRenderWasPending || shouldRender("deferred")) {
+    renderDeferredProjectViews(selectedProject);
+    markRendered("deferred");
+  }
 }
 
 function renderDeferredProjectViews(selectedProject = getSelectedProject()) {
@@ -2652,11 +2690,28 @@ function loadData(options = {}) {
   });
 }
 
+// Apres une ecriture faite dans ce widget : seules les tables ecrites sont
+// relues, et seules les sections qui en dependent sont redessinees. Relire les
+// onze tables rejouait toutes les animations pour un budget ou une personne.
+function reloadAfterLocalWrite(changedTables) {
+  return loadData({
+    preferredProjectNumber: getSelectedProject()?.projectNumber || "",
+    changedTables,
+  });
+}
+
+// `changedTables` : tables annoncees modifiees par les surveillances ou par une
+// ecriture faite ici. Ce rafraichissement cible ne relit qu'elles et ne redessine
+// que les sections touchees. Une vraie modification de Projets2 (noms et numeros
+// de projet, qui servent de cles de filtre) relit et redessine tout ; une
+// relecture qui ne differe que par les colonnes de signal *_Sync, reecrites a
+// chaque ecriture de n'importe quel widget, reste ciblee.
 async function performLoadData(
-  { preferredProjectNumber = "", refreshProjects = false } = {},
+  { preferredProjectNumber = "", refreshProjects = false, changedTables = null } = {},
   loadGeneration = expenseDataLoadGeneration
 ) {
   expenseDataReady = false;
+  let projectRowsChanged = false;
   // Rafraîchir la liste de projets uniquement si demandé explicitement (ex: création/suppression)
   if (refreshProjects || !cachedProjectRows) {
     let projectRows;
@@ -2667,6 +2722,9 @@ async function performLoadData(
       throw error;
     }
     if (loadGeneration !== expenseDataLoadGeneration) return false;
+    projectRowsChanged =
+      !cachedProjectRows ||
+      buildProjectRowsSignature(projectRows) !== buildProjectRowsSignature(cachedProjectRows);
     cachedProjectRows = projectRows;
   }
   // Porte relue à chaque chargement, avant toute table de données.
@@ -2675,15 +2733,41 @@ async function performLoadData(
     showClosedManagerGate(gate);
     return false;
   }
-  // Charger les 8 tables de données (hors Projets)
+  const targeted = Array.isArray(changedTables) && !projectRowsChanged;
+  // La facturation T_Avancement n'est lue que pour le projet affiche.
+  const avancementProjectNumber =
+    preferredProjectNumber ||
+    (state.projects || []).find((project) => project.id === state.selectedProjectId)
+      ?.projectNumber ||
+    "";
+  // Charger les tables de données (hors Projets)
   let dataTables;
   try {
-    dataTables = await fetchProjectDataTables();
+    dataTables = await fetchProjectDataTables({
+      avancementProjectNumber,
+      previousTables: targeted ? lastProjectDataTables : null,
+      changedTables: targeted ? changedTables : null,
+    });
   } catch (error) {
     if (loadGeneration !== expenseDataLoadGeneration) return false;
     throw error;
   }
   if (loadGeneration !== expenseDataLoadGeneration) return false;
+  // Rien de neuf dans les tables relues, meme projet affiche : rien a recalculer
+  // ni a redessiner. C'est le cas de la surveillance qui se reveille apres un
+  // changement de projet sur les donnees que ce changement vient de charger :
+  // ce calcul inutile tombait en plein dans les animations des graphiques.
+  if (
+    targeted &&
+    isSameProjectData(dataTables, lastProjectDataTables) &&
+    lastRenderedProjectId != null &&
+    state.selectedProjectId === lastRenderedProjectId &&
+    (!preferredProjectNumber || getSelectedProject()?.projectNumber === preferredProjectNumber)
+  ) {
+    expenseDataReady = true;
+    return true;
+  }
+  lastProjectDataTables = dataTables;
   const tables = { projectRows: filterManagedProjectRows(cachedProjectRows, gate), ...dataTables };
   const { projects, teamMembers, allTimeSegmentRows } = buildExpenseData(tables);
   planningManagementHover = null;
@@ -2756,9 +2840,27 @@ async function performLoadData(
     selectedProject?.name || selectedProject?.projectNumber || "",
     selectedProject?.id ?? null
   );
-  renderApp();
+  // Meme projet qu'au dernier rendu : seules les sections dont les donnees ont
+  // change sont redessinees. Un changement de projet redessine tout.
+  const onlyChangedSections =
+    targeted && selectedProject?.id != null && selectedProject.id === lastRenderedProjectId;
+  renderApp({ onlyChangedSections });
   restoreScroll?.();
   expenseDataReady = true;
+  bindAvancementRefresh(selectedProject?.projectNumber || "");
+  // La facturation lue est celle d'avancementProjectNumber. Si le projet
+  // finalement affiche est un autre (projet demande introuvable), on la relit
+  // pour lui ; le second passage tombe juste et ne relance rien.
+  if (
+    avancementProjectNumber &&
+    selectedProject &&
+    normalizeAvancementIdentifier(selectedProject.projectNumber) !==
+      normalizeAvancementIdentifier(avancementProjectNumber)
+  ) {
+    void loadData({ preferredProjectNumber: selectedProject.projectNumber }).catch((error) => {
+      console.error("Erreur relecture de la facturation gestion-depenses2 :", error);
+    });
+  }
   return true;
 }
 
@@ -2800,10 +2902,10 @@ function bindExpenseDataRefresh() {
     if (bindToken !== expenseDataRefreshBindToken) return;
     expenseDataRefreshUnsubscribers.push(serviceContext.watchContextTables(
       [timeOutTableId],
-      () => {
+      ({ tables: changedTables }) => {
         if (!cachedProjectRows) return;
         const preferredProjectNumber = getSelectedProject()?.projectNumber || "";
-        void loadData({ preferredProjectNumber }).catch((error) => {
+        void loadData({ preferredProjectNumber, changedTables }).catch((error) => {
           console.error("Erreur actualisation des absences gestion-depenses2 :", error);
         });
       },
@@ -2830,9 +2932,8 @@ function bindExpenseDataRefresh() {
       tables.timeSegment,
       tables.timeReal,
       tables.team,
-      // Facturation du graphique : T_Avancement s'enrichit a chaque import
-      // BaseDRTO, relu au retour sur le widget comme les autres tables.
-      tables.avancement,
+      // T_Avancement (facturation du graphique) a sa propre surveillance, filtree
+      // sur le projet affiche : cf. bindAvancementRefresh.
       tables.services,
     ],
     ({ tables: changedTables }) => {
@@ -2843,7 +2944,9 @@ function bindExpenseDataRefresh() {
       // explicite : sans ce drapeau, le widget se redessinerait avec les anciennes
       // lignes projet et écraserait l'écran par un état périmé.
       const refreshProjects = changedTables.includes(tables.projects);
-      void loadData({ preferredProjectNumber, refreshProjects }).catch((error) => {
+      // Seules les tables annoncees sont relues, et seules les sections dont les
+      // donnees changent sont redessinees (cf. performLoadData).
+      void loadData({ preferredProjectNumber, refreshProjects, changedTables }).catch((error) => {
         console.error("Erreur actualisation des données gestion-depenses2 :", error);
       });
     },
@@ -2862,6 +2965,7 @@ function unbindExpenseDataRefresh() {
   if (!expenseDataRefreshBound) return;
   expenseDataRefreshBound = false;
   expenseDataRefreshBindToken += 1;
+  stopAvancementRefresh();
   const stops = expenseDataRefreshUnsubscribers;
   expenseDataRefreshUnsubscribers = [];
   stops.forEach((stopWatching) => {
@@ -2871,6 +2975,56 @@ function unbindExpenseDataRefresh() {
       console.error("Erreur arrêt d'une surveillance gestion-depenses2 :", error);
     }
   });
+}
+
+function stopAvancementRefresh() {
+  const stopWatching = avancementRefreshStop;
+  avancementRefreshStop = null;
+  avancementRefreshKey = null;
+  if (typeof stopWatching !== "function") return;
+  try {
+    stopWatching();
+  } catch (error) {
+    console.error("Erreur arrêt de la surveillance T_Avancement gestion-depenses2 :", error);
+  }
+}
+
+// T_Avancement grossit a chaque import BaseDRTO, et le widget n'en montre que
+// l'affaire du projet affiche. Sa surveillance relit donc ces seules lignes, avec
+// le meme filtre que la lecture du widget (meme cle de cache : une seule requete).
+// Le filtre depend du projet : la surveillance est reposee quand il change, et
+// n'existe que porte ouverte.
+function bindAvancementRefresh(projectNumber = "") {
+  if (!expenseDataRefreshBound) return;
+  const serviceContext = window.GristServiceContext;
+  if (typeof serviceContext?.watchContextTables !== "function") return;
+  const restFilter = buildAvancementProjectFilter(projectNumber);
+  if (!restFilter) {
+    stopAvancementRefresh();
+    return;
+  }
+  const key = JSON.stringify(restFilter);
+  if (avancementRefreshStop && key === avancementRefreshKey) return;
+  stopAvancementRefresh();
+
+  const tables = APP_CONFIG.grist.tables;
+  avancementRefreshKey = key;
+  avancementRefreshStop = serviceContext.watchContextTables(
+    [tables.avancement],
+    ({ tables: changedTables }) => {
+      if (!cachedProjectRows) return;
+      const preferredProjectNumber = getSelectedProject()?.projectNumber || "";
+      void loadData({ preferredProjectNumber, changedTables }).catch((error) => {
+        console.error("Erreur actualisation de la facturation gestion-depenses2 :", error);
+      });
+    },
+    {
+      nativeSignalFilter: window.ProjectMutationSyncRelay?.acceptNativeSignalForCurrentProject,
+      projectScopedSignals: true,
+      acceptAnyNativeTableSignal: true,
+      tableRestFilters: { [tables.avancement]: restFilter },
+    }
+  );
 }
 
 // La porte : le suivi des dépenses est réservé aux admins et aux responsables du
@@ -3105,7 +3259,7 @@ async function handleWorkerSave() {
 
   await addWorkerToProject(selectedProject, selectedTeamMember);
   toggleElement(dom.addWorkerForm, false);
-  await loadData();
+  await reloadAfterLocalWrite([APP_CONFIG.grist.tables.projectTeam]);
 }
 
 function getNextOptimisticTimeSegmentId() {
@@ -3677,17 +3831,21 @@ function getChargePlanHeaderTrack(scrollEl = getChargePlanScrollElement()) {
   return scrollEl?.querySelector(".charge-plan-header-track") || null;
 }
 
+// Formateur cree une fois : la date affichee change a presque chaque image d'un
+// defilement rapide, et toLocaleDateString en reconstruisait un a chaque appel.
+const CHARGE_PLAN_DATE_LABEL_FORMAT = new Intl.DateTimeFormat("fr-FR", {
+  day: "2-digit",
+  month: "2-digit",
+  year: "numeric",
+});
+
 function formatChargePlanDateLabel(dateValue) {
   const date = new Date(`${String(dateValue || "").trim()}T12:00:00`);
   if (Number.isNaN(date.getTime())) {
     return String(dateValue || "").trim();
   }
 
-  return date.toLocaleDateString("fr-FR", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-  });
+  return CHARGE_PLAN_DATE_LABEL_FORMAT.format(date);
 }
 
 function updateChargePlanDateTrigger(dateValue, boardEl = dom?.chargePlanBoard || null) {
@@ -5255,7 +5413,9 @@ async function handleDeleteWorker(event) {
   if (!Number.isInteger(workerId)) return;
 
   await removeProjectWorker(workerId);
-  await loadData();
+  // La personne part avec ses segments previsionnels et ses jours reels.
+  const tables = APP_CONFIG.grist.tables;
+  await reloadAfterLocalWrite([tables.projectTeam, tables.timeSegment, tables.timeReal]);
 }
 
 function handleChargePlanEditModeToggle(event) {
@@ -6023,7 +6183,7 @@ function bindEvents() {
       return;
     }
     resetEditBudgetForm();
-    await loadData();
+    await reloadAfterLocalWrite([APP_CONFIG.grist.tables.budget]);
   });
 
   dom.cancelEditBudgetBtn.addEventListener("click", () => {
@@ -6181,22 +6341,20 @@ function bindEvents() {
   window.addEventListener(
     "scroll",
     () => {
+      // Chaque defilement de la frise passe ici. Rien d'ouvert, rien a fermer :
+      // ne pas chercher ni reecrire le menu, ni relire le style de la frise.
+      if (!hasOpenChargePlanOverlay()) return;
       closeChargePlanContextMenu();
       closeChargePlanDatePicker();
     },
     true
   );
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") {
-      schedulePlanningAlertsPopupOnWidgetActivation();
-    }
-  });
+  // Retour sur le widget : seul le projet partage est reconcilie. L'alerte des
+  // retards ne se rouvre pas (cf. schedulePlanningAlertsPopupOnFirstVisibility).
   window.addEventListener("pageshow", () => {
-    schedulePlanningAlertsPopupOnWidgetActivation();
     void reconcileProjectOnWidgetActivation();
   });
   window.addEventListener("focus", () => {
-    schedulePlanningAlertsPopupOnWidgetActivation();
     void reconcileProjectOnWidgetActivation();
   });
   window.addEventListener("pointermove", handleChargePlanPointerMove);
@@ -6240,8 +6398,19 @@ function bindEvents() {
   });
 }
 
+// Une seule fois, avant le premier graphique : chaque animation de Chart.js
+// demarre a la premiere image libre au lieu de s'ecouler pendant le rendu
+// (cf. ui/chartAnimationStart.js). L'animation elle-meme est gardee.
+function installChartAnimationStart() {
+  const ChartCtor = globalThis.Chart;
+  if (typeof ChartCtor?.register !== "function" || chartAnimationStartInstalled) return;
+  ChartCtor.register(createDeferredFirstAnimationPlugin());
+  chartAnimationStartInstalled = true;
+}
+
 export async function bootstrap() {
   dom = assertDomRefs(getDomRefs());
+  installChartAnimationStart();
   applyEmbeddedPlanningSyncMode();
   toggleElement(dom.addProjectForm, false);
   toggleElement(dom.addWorkerForm, false);
@@ -6256,7 +6425,7 @@ export async function bootstrap() {
   // Les 8 tables de données sont chargées par loadData() après sélection d'un projet.
   await initProjectDropdown();
   chargePlanSyncApiReady = true;
-  schedulePlanningAlertsPopupOnWidgetActivation({ force: true });
+  schedulePlanningAlertsPopupOnFirstVisibility();
 }
 
 function exposeChargePlanSyncApi() {

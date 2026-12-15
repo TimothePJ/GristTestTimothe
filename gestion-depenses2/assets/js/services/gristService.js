@@ -13,6 +13,7 @@ import {
   toGristMonthValue as toGristMonthValueLegacy,
 } from "../utils/format.js";
 import { toGristMonthValue, getMonthBusinessDays } from "../utils/monthSegments.js";
+import { buildAvancementProjectFilter } from "../utils/avancementBilling.js";
 
 const resolvedColumnCache = new Map();
 
@@ -315,11 +316,12 @@ export async function fetchDopRegistryRows() {
 // s'enregistrer sous l'identifiant EXACT : le reveil compare les noms au caractere
 // pres, et un watcher pose sur "Time-Out" resterait sourd a un document en "Time_Out".
 let _timeOutTableIdPromise = null;
+const TIME_OUT_TABLE_IDS = Object.freeze(["Time-Out", "Time_Out", "TimeOut"]);
 
 export function resolveTimeOutTableId() {
   if (_timeOutTableIdPromise) return _timeOutTableIdPromise;
   _timeOutTableIdPromise = (async () => {
-    for (const id of ["Time-Out", "Time_Out", "TimeOut"]) {
+    for (const id of TIME_OUT_TABLE_IDS) {
       try {
         await fetchTableRows(id);
         return id;
@@ -332,10 +334,117 @@ export function resolveTimeOutTableId() {
   return _timeOutTableIdPromise;
 }
 
-// Charge les 8 tables de données (hors Projets), uniquement quand un projet est sélectionné.
-export async function fetchProjectDataTables() {
-  const tables = APP_CONFIG.grist.tables;
+// Le nom de la table d'absences varie selon le document, et sa resolution lit
+// deja la table. Faite DANS le lot parallele de fetchProjectDataTables, elle ne
+// retarde plus les autres lectures ; la lecture qui suit sort du cache du
+// runtime partage.
+async function fetchTimeOutRows() {
   const timeOutTableId = await resolveTimeOutTableId();
+  return fetchOptionalTableRows(timeOutTableId);
+}
+
+// Facturation du graphique. Avec un numero de projet (gestion-depenses2), seules
+// les lignes de cette affaire sont demandees : filtre REST quand la couche de
+// contexte sait le poser, sinon table entiere filtree dans le navigateur. Sans
+// numero (Gestion-globale, qui additionne plusieurs projets), table entiere
+// comme avant. Le tri par projet et par service se fait de toute facon dans
+// buildExpenseData (utils/avancementBilling.js).
+async function fetchAvancementRows(projectNumber = "") {
+  const tableName = APP_CONFIG.grist.tables.avancement;
+  const restFilter = buildAvancementProjectFilter(projectNumber);
+  if (!restFilter) return fetchOptionalTableRows(tableName);
+  try {
+    return normalizeFetchTableResult(await fetchTableRaw(tableName, { restFilter }));
+  } catch (error) {
+    console.warn(`Lecture optionnelle impossible pour la table ${tableName} :`, error);
+    return [];
+  }
+}
+
+// Projet courant de la couche de contexte : les lignes filtrees qu'elle rend en
+// dependent, une reprise n'a de sens que pour le meme projet.
+function getContextProjectKey() {
+  const project = globalThis.GristServiceContext?.getState?.()?.currentProject;
+  return project ? `${project.id ?? ""}|${project.number ?? ""}|${project.name ?? ""}` : "";
+}
+
+// Empreinte d'un jeu de lignes (JSON), calculee une fois par tableau.
+const rowsFingerprints = new WeakMap();
+
+function getRowsFingerprint(rows) {
+  if (!rows || typeof rows !== "object") return JSON.stringify(rows ?? null);
+  if (!rowsFingerprints.has(rows)) rowsFingerprints.set(rows, JSON.stringify(rows));
+  return rowsFingerprints.get(rows);
+}
+
+// Les jeux de lignes rendus par fetchProjectDataTables.
+const PROJECT_DATA_ROW_KEYS = Object.freeze([
+  "budgetRows",
+  "listePlanRows",
+  "planningProjectRows",
+  "projectTeamRows",
+  "timeSegmentRows",
+  "allTimeSegmentRows",
+  "timeRealRows",
+  "teamRows",
+  "timeOutRows",
+  "avancementRows",
+  "serviceRows",
+]);
+
+// Vrai quand un rafraichissement cible n'a rien rapporte de neuf : chaque jeu de
+// lignes est celui d'avant (reprise, ou relecture identique).
+export function isSameProjectData(nextTables, previousTables) {
+  return Boolean(
+    nextTables &&
+    previousTables &&
+    PROJECT_DATA_ROW_KEYS.every((key) => nextTables[key] === previousTables[key])
+  );
+}
+
+function canReuseProjectDataTables(previousTables, { activeService, avancementProjectNumber }) {
+  return Boolean(
+    previousTables &&
+    typeof previousTables === "object" &&
+    previousTables.activeService === activeService &&
+    toText(previousTables.avancementProjectNumber) === toText(avancementProjectNumber) &&
+    previousTables.contextProjectKey === getContextProjectKey()
+  );
+}
+
+// Charge les tables de données (hors Projets), uniquement quand un projet est sélectionné.
+//
+// Rafraichissement cible : `changedTables` (noms Grist annonces par les
+// surveillances) et `previousTables` (dernier resultat) font relire les seules
+// tables modifiees ; les autres jeux de lignes sont repris tels quels, sans
+// requete. La reprise exige le meme service, le meme projet et le meme filtre
+// de facturation ; sinon, ou sans `changedTables`, tout est relu.
+export async function fetchProjectDataTables({
+  avancementProjectNumber = "",
+  previousTables = null,
+  changedTables = null,
+} = {}) {
+  const tables = APP_CONFIG.grist.tables;
+  const activeService = getActiveService();
+  const reusable =
+    Array.isArray(changedTables) &&
+    canReuseProjectDataTables(previousTables, { activeService, avancementProjectNumber });
+  const changed = new Set(reusable ? changedTables.map(toText) : []);
+  const readOrReuse = (key, sourceTables, read) => {
+    if (!reusable) return read();
+    if (!sourceTables.some((tableName) => changed.has(tableName))) {
+      return Promise.resolve(previousTables[key]);
+    }
+    // Relue sans rien de neuf (surveillance reveillee apres un changement de
+    // projet deja charge, revalidation...) : le tableau precedent est garde. Le
+    // widget voit alors qu'aucune donnee n'a change et ne recalcule rien.
+    return read().then((rows) =>
+      getRowsFingerprint(rows) === getRowsFingerprint(previousTables[key])
+        ? previousTables[key]
+        : rows
+    );
+  };
+
   const [
     budgetRows,
     listePlanRows,
@@ -349,23 +458,28 @@ export async function fetchProjectDataTables() {
     avancementRows,
     serviceRows,
   ] = await Promise.all([
-    fetchTableRows(tables.budget),
-    fetchOptionalTableRows(tables.listePlan),
-    fetchOptionalTableRows(tables.planningProject),
-    fetchTableRows(tables.projectTeam),
-    fetchNormalizedTimeSegmentRows(),
-    // Lecture NON FILTREE, pour la seule barre de charge mensuelle de la fenetre
-    // segment. Repli sur les lignes filtrees si elle echoue : la barre
-    // sous-estime alors la charge, mais la fenetre s'ouvre quand meme.
-    fetchNormalizedTimeSegmentRows({ fullTable: true }).catch(() => null),
-    fetchNormalizedTimeRealRows(),
-    fetchTableRows(tables.team),
-    fetchOptionalTableRows(timeOutTableId),
-    // Facturation du graphique : tables inconnues de la couche de contexte, donc
-    // lues en entier. Le tri par projet et par service se fait dans
-    // buildExpenseData (utils/avancementBilling.js).
-    fetchOptionalTableRows(tables.avancement),
-    fetchOptionalTableRows(tables.services),
+    readOrReuse("budgetRows", [tables.budget], () => fetchTableRows(tables.budget)),
+    readOrReuse("listePlanRows", [tables.listePlan], () =>
+      fetchOptionalTableRows(tables.listePlan)),
+    readOrReuse("planningProjectRows", [tables.planningProject], () =>
+      fetchOptionalTableRows(tables.planningProject)),
+    readOrReuse("projectTeamRows", [tables.projectTeam], () =>
+      fetchTableRows(tables.projectTeam)),
+    readOrReuse("timeSegmentRows", [tables.timeSegment], () =>
+      fetchNormalizedTimeSegmentRows()),
+    // Lecture NON FILTREE (tous projets, tous services) : la barre de charge de
+    // la fenetre segment et la couleur de surcharge de la frise raisonnent sur
+    // la PERSONNE. Repli sur les lignes filtrees si elle echoue : la charge est
+    // alors sous-estimee, mais l'ecran s'affiche quand meme.
+    readOrReuse("allTimeSegmentRows", [tables.timeSegment], () =>
+      fetchNormalizedTimeSegmentRows({ fullTable: true }).catch(() => null)),
+    readOrReuse("timeRealRows", [tables.timeReal], () => fetchNormalizedTimeRealRows()),
+    readOrReuse("teamRows", [tables.team], () => fetchTableRows(tables.team)),
+    readOrReuse("timeOutRows", TIME_OUT_TABLE_IDS, () => fetchTimeOutRows()),
+    readOrReuse("avancementRows", [tables.avancement], () =>
+      fetchAvancementRows(avancementProjectNumber)),
+    readOrReuse("serviceRows", [tables.services], () =>
+      fetchOptionalTableRows(tables.services)),
   ]);
 
   return {
@@ -387,7 +501,10 @@ export async function fetchProjectDataTables() {
     serviceRows,
     // Service sous lequel ces lignes ont ete lues : la facturation T_Avancement
     // en depend, comme le budget filtre par la couche de contexte.
-    activeService: getActiveService(),
+    activeService,
+    // Ce qui conditionne une reprise lors du prochain rafraichissement cible.
+    avancementProjectNumber: toText(avancementProjectNumber),
+    contextProjectKey: getContextProjectKey(),
   };
 }
 

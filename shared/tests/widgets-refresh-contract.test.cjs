@@ -247,7 +247,7 @@ test('gestion-depenses2 surveille toutes les tables qu il relit', () => {
   // fetchProjectDataTables : les autres lectures du fichier servent des chemins
   // d'ecriture (lire-avant-ecrire) et n'alimentent aucun affichage.
   const chargement = service.match(
-    /export async function fetchProjectDataTables\(\)\s*\{([\s\S]*?)\n\}/
+    /export async function fetchProjectDataTables\([^)]*\)\s*\{([\s\S]*?)\n\}/
   );
   assert.ok(chargement, 'fetchProjectDataTables introuvable : adapter le test');
   const relues = new Set(

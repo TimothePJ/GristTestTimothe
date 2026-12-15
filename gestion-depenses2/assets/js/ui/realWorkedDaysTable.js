@@ -197,6 +197,31 @@ function getTableMinWidth(monthCount) {
   return 150 + 100 + Math.max(0, monthCount) * 118;
 }
 
+// Ce tableau ne depend que des jours reels de l'equipe, pas du zoom ni de la
+// date de la frise. renderChargePlanSection le rappelle pourtant a chaque cran
+// de molette et a chaque deplacement : reecrire un HTML identique coutait une
+// analyse et une mise en page completes, et ramenait le tableau a gauche.
+// Le texte est recalcule a chaque appel ; seul le DOM est epargne quand il
+// donnerait exactement le meme contenu. Une donnee modifiee se voit donc
+// toujours.
+const writtenBoards = new WeakMap();
+
+function writeBoard(boardEl, html) {
+  const previous = writtenBoards.get(boardEl);
+  if (
+    previous &&
+    previous.html === html &&
+    previous.root != null &&
+    previous.root === boardEl.firstElementChild
+  ) {
+    return false;
+  }
+
+  boardEl.innerHTML = html;
+  writtenBoards.set(boardEl, { html, root: boardEl.firstElementChild });
+  return true;
+}
+
 export function renderRealWorkedDaysTable(boardEl, project) {
   if (!(boardEl instanceof HTMLElement)) {
     return;
@@ -204,11 +229,14 @@ export function renderRealWorkedDaysTable(boardEl, project) {
 
   const months = buildRealWorkedMonths(project);
   if (!project || months.length === 0) {
-    boardEl.innerHTML = `
+    writeBoard(
+      boardEl,
+      `
       <div class="real-worked-empty-state">
         Aucun jour reel travaille a afficher pour ce projet.
       </div>
-    `;
+    `
+    );
     return;
   }
 
@@ -223,7 +251,9 @@ export function renderRealWorkedDaysTable(boardEl, project) {
     })
     .join("");
 
-  boardEl.innerHTML = `
+  writeBoard(
+    boardEl,
+    `
     <div class="real-worked-table-shell">
       <div
         class="real-worked-table"
@@ -235,11 +265,13 @@ export function renderRealWorkedDaysTable(boardEl, project) {
         ${renderTotalRow(project, months)}
       </div>
     </div>
-  `;
+  `
+  );
 }
 
 export function clearRealWorkedDaysTable(boardEl) {
   if (boardEl instanceof HTMLElement) {
+    writtenBoards.delete(boardEl);
     boardEl.innerHTML = "";
   }
 }

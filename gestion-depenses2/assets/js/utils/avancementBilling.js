@@ -26,6 +26,25 @@ export function normalizeIdentifier(value) {
   return Number.isFinite(numeric) ? String(numeric) : text;
 }
 
+// Filtre de lecture de T_Avancement sur une affaire : gestion-depenses2 ne
+// montre que le projet affiche, inutile de rapatrier toute la table, qui
+// grossit a chaque import BaseDRTO. avc_ID_Affaire vient de BaseDRTO : selon le
+// type de la colonne Grist, la cellule vaut 252035 ou "252035", et le filtre
+// compare au type pres. Les deux formes sont donc demandees, avec le numero tel
+// qu'ecrit dans Projets2. Sans numero : null, la table est lue entiere.
+export function buildAvancementProjectFilter(projectNumber) {
+  const text = toText(projectNumber);
+  if (!text) return null;
+  const normalized = normalizeIdentifier(text);
+  const values = [text];
+  if (normalized && normalized !== text) values.push(normalized);
+  const numeric = Number(normalized);
+  if (normalized && Number.isFinite(numeric) && String(numeric) === normalized) {
+    values.push(numeric);
+  }
+  return { [APP_CONFIG.grist.columns.avancement.projectNumber]: [...new Set(values)] };
+}
+
 export function avcDateToMonthKey(value) {
   const text = toText(value);
   const compactMatch = text.match(/^(\d{4})(\d{2})$/);

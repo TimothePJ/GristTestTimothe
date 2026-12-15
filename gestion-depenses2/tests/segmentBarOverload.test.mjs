@@ -66,6 +66,7 @@ const BLOCKS = [
   "function formatDayValue(value) {",
   "function getTimelineOptions(options = {}) {",
   "function getVisibleSlotRange(startAt, endAt, visibleSlots) {",
+  "function countPlanningTasksInMonth(planningTasks, monthKey, bounds) {",
   "function buildVisibleSegmentBars(worker, visibleSlots, options = {}, absenceSet = new Set()) {",
   "function renderSegmentBars(assignedBars) {",
 ].map(extractBlock);
@@ -113,7 +114,12 @@ function renderBars({ workerName = "Alice", segments, allSegmentRows, absenceSet
   };
   const context = vm.createContext(sandbox);
   vm.runInContext(
-    [...BLOCKS, "globalThis.__api = { buildVisibleSegmentBars, renderSegmentBars };"].join("\n\n"),
+    [
+      // Memoire du compte de taches par mois (countPlanningTasksInMonth).
+      "const planningTaskCountsByTasks = new WeakMap();",
+      ...BLOCKS,
+      "globalThis.__api = { buildVisibleSegmentBars, renderSegmentBars };",
+    ].join("\n\n"),
     context,
     { filename: "chargeTimeline.js (extrait)" }
   );

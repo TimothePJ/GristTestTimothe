@@ -912,6 +912,24 @@ body.ps-panning * {
    child of the ROWS panel (.vis-panel.vis-center) only, so it marks the
    past/current split boundary on the task lines WITHOUT crossing the date axis
    above. Positioned at the same instant as the split (no real-time drift). */
+/* Glisser de la frise (top/planningRenderer.js, top/panBuffer.js) : vis dessine
+   une fenetre elargie, plus large que le pane (le reste est coupe par
+   #ps-planning), et le geste la DECALE (propriete `translate`, qui s'ajoute au
+   `transform` de defilement vertical que vis pose sur le contenu des lignes).
+   Pendant le geste, ces elements ont leur calque (decalage par le compositeur,
+   sans repeindre), et l'axe des dates est coupe a son panneau : decale, il
+   deborderait sur la colonne des libelles. */
+#ps-planning.ps-planning--panning .vis-panel.vis-top {
+  overflow: hidden;
+}
+
+#ps-planning.ps-planning--panning .vis-panel.vis-center > .vis-content,
+#ps-planning.ps-planning--panning .vis-panel.vis-center > .ps-today-line,
+#ps-planning.ps-planning--panning .vis-panel.vis-top > .vis-time-axis,
+#ps-planning.ps-planning--panning .vis-panel.vis-background.vis-vertical > .vis-time-axis {
+  will-change: transform, translate;
+}
+
 #ps-planning .vis-panel.vis-center > .ps-today-line {
   position: absolute;
   top: 0;
