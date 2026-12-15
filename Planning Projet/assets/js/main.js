@@ -133,6 +133,7 @@ import { createGlobalPlanningTable } from "./ui/globalPlanningTable.js";
 import { createGlobalPlanningController } from "./ui/globalPlanningController.js";
 import { buildPlanningExportModel } from "./services/planningExport.js";
 import { createPlanningExportAction } from "./ui/planningExportAction.js";
+import { createServiceEditingMemory } from "./services/editingMemory.js";
 
 let toolbarBound = false;
 // Tableau de tâches de la vue Synthese : créé à la première activation du service.
@@ -171,6 +172,8 @@ let planningSyncApiReady = false;
 let currentPlanningDateBounds = null;
 let currentFirstRowFirstSegment = null;
 let planningEditingEnabled = false;
+// « Editer » retenu par service le temps de la session (voir bindPlanningServiceRefresh).
+const planningEditingMemory = createServiceEditingMemory();
 let planningEditToggleBound = false;
 let durationDefaultsBound = false;
 let durationDefaultsBusy = false;
@@ -2461,7 +2464,20 @@ function bindPlanningServiceRefresh() {
   if (typeof serviceContext?.onServiceChange !== "function") return;
 
   planningServiceRefreshBound = true;
-  serviceContext.onServiceChange(() => {
+  serviceContext.onServiceChange((_context, change = {}) => {
+    // « Editer » est retenu par service : en revenant sur un service, on retrouve l'état qu'on
+    // y avait laissé ; un service jamais édité s'ouvre verrouillé. La vue Global, en lecture
+    // seule, garde « Editer » verrouillé et ne touche pas à ce qui est retenu.
+    if (!globalSpaceActive) {
+      const nextEnabled = planningEditingMemory.switchService(
+        change.previousService,
+        change.selectedService,
+        planningEditingEnabled
+      );
+      if (nextEnabled !== planningEditingEnabled) {
+        setPlanningEditingEnabled(nextEnabled, { rerender: false, notify: false });
+      }
+    }
     void refreshPlanning({
       forceLoad: true,
       reason: "service-change",
