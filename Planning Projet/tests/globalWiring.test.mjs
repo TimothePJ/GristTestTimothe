@@ -15,17 +15,38 @@ function sliceBetween(source, startToken, endToken) {
   return source.slice(start, end);
 }
 
-test("bouton « Global » : après la liste Zone, avant « Editer », jamais grisé par le contexte partagé", () => {
-  const zoneAt = html.indexOf('id="zoneDropdown"');
-  const globalAt = html.indexOf('id="globalViewToggle"');
-  const editAt = html.indexOf('id="planningEditToggle"');
-  assert.ok(zoneAt > 0 && globalAt > zoneAt && globalAt < editAt);
-  const button = sliceBetween(html, '<button\n        id="globalViewToggle"', "</button>");
+test("bouton « Global » : au bout du bandeau, juste à gauche de la section « Service », jamais grisé par le contexte partagé", () => {
+  const toolbar = sliceBetween(html, '<div id="toolbar">', "<!-- Header tableau");
+  const periodAt = toolbar.indexOf('<div class="planning-period">');
+  const globalAt = toolbar.indexOf('id="globalViewToggle"');
+  // Hors du bloc des filtres, après l'échelle et les dates : le contexte partagé ajoute ensuite
+  // la section « Service » à la fin du bandeau.
+  assert.ok(periodAt > 0 && globalAt > periodAt, "après l'échelle et les dates");
+  assert.equal(sliceBetween(toolbar, '<div class="filters">', "<!--").includes("globalViewToggle"), false);
+  assert.match(toolbar.slice(globalAt), /^id="globalViewToggle"[\s\S]*?<\/button>\s*<\/div>\s*$/);
+  assert.match(css, /#toolbar > \.planning-global-toggle\s*\{\s*flex: 0 0 auto;/);
+  const button = sliceBetween(html, '<button\n      id="globalViewToggle"', "</button>");
   assert.match(button, /type="button"/);
   assert.match(button, /class="planning-global-toggle"/);
   assert.match(button, /aria-pressed="false"/);
   assert.match(button, /data-service-context-navigation/);
   assert.match(button, />Global$/);
+});
+
+test("boutons de réglage : visibles seulement quand « Editer » est actif, en Structure comme en Synthèse", () => {
+  const hidden = /([^{}]+)\{\s*display:\s*none\s*!important;\s*\}/g;
+  const selectors = [...css.matchAll(hidden)].map((match) => match[1]).join(",");
+  for (const id of [
+    "durationDefaultsToggle",
+    "armatureLinkToggle",
+    "structureLinkToggle",
+    "syntheseLayoutToggle",
+    "syntheseParametreToggle",
+  ]) {
+    assert.ok(selectors.includes(`body:not(.planning-editing-enabled) #${id}`), id);
+  }
+  // La classe vient de l'état du bouton « Editer ».
+  assert.match(mainJs, /classList\.toggle\("planning-editing-enabled", enabled\)/);
 });
 
 test("conteneur de la vue : masqué au départ, à la suite de la vue Synthese", () => {

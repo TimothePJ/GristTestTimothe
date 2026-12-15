@@ -40,10 +40,10 @@
 
   <!-- Styles app -->
   <link rel="stylesheet" href="./assets/css/variables.css" />
-  <link rel="stylesheet" href="./assets/css/styles.css?v=20261215-manuel1" />
+  <link rel="stylesheet" href="./assets/css/styles.css?v=20261215-armatures4" />
 
   <!-- App -->
-  <script type="module" src="./assets/js/main.js?v=20261215-manuel1" defer></script>
+  <script type="module" src="./assets/js/main.js?v=20261215-armatures4" defer></script>
 </head>
 <body>
   <!-- Toolbar style timeline-calendar -->
@@ -58,14 +58,6 @@
       <select id="zoneDropdown" disabled>
         <option value="">Toutes les zones</option>
       </select>
-      <button
-        id="globalViewToggle"
-        type="button"
-        class="planning-global-toggle"
-        aria-pressed="false"
-        title="Voir ensemble le planning Synthèse et le planning Structure, en lecture seule"
-        data-service-context-navigation
-      >Global</button>
       <button
         id="planningEditToggle"
         type="button"
@@ -102,12 +94,12 @@
         title="Renseigner les durées par défaut, par type de document"
       >Dur&eacute;es</button>
       <button
-        id="planningExportBtn"
+        id="armatureLinkToggle"
         type="button"
-        class="planning-export-toggle"
-        title="Télécharger tout le planning du projet (toutes les zones) au format Excel"
+        class="planning-armature-link-toggle"
+        title="Rattacher chaque armature à son coffrage : proposition d'après les noms, réglage à la main"
         data-service-context-navigation
-      >Exporter</button>
+      >Lier armatures</button>
     </div>
 
     <!-- Échelle et dates du planning, groupées à droite : le bouton montre l'échelle affichée,
@@ -125,6 +117,24 @@
       </div>
       <div id="current-date-range" aria-live="polite"></div>
     </div>
+
+    <!-- « Exporter » (frise Structure / Topographie) puis « Global » : juste à gauche de la
+         section « Service » que le contexte partagé ajoute au bout du bandeau. -->
+    <button
+      id="planningExportBtn"
+      type="button"
+      class="planning-export-toggle"
+      title="Télécharger tout le planning du projet (toutes les zones) au format Excel"
+      data-service-context-navigation
+    >Exporter</button>
+    <button
+      id="globalViewToggle"
+      type="button"
+      class="planning-global-toggle"
+      aria-pressed="false"
+      title="Voir ensemble le planning Synthèse et le planning Structure, en lecture seule"
+      data-service-context-navigation
+    >Global</button>
   </div>
 
   <!-- Header tableau (4 colonnes à gauche + planning à droite) -->
@@ -359,7 +369,11 @@
         >&times;</button>
       </div>
 
-      <p id="durationDefaultsScope" class="planning-duration-defaults-dialog__line"></p>
+      <div class="planning-duration-defaults-dialog__zone">
+        <label for="durationDefaultsZone">Zone :</label>
+        <select id="durationDefaultsZone" data-service-context-navigation></select>
+        <p id="durationDefaultsScope" class="planning-duration-defaults-dialog__line"></p>
+      </div>
 
       <div id="durationDefaultsBody" class="planning-duration-defaults-dialog__body"></div>
 
@@ -410,6 +424,39 @@
       <span>Structure &mdash; coffrage</span>
     </div>
     <div id="structureLinkBody" class="structure-link-dialog__body"></div>
+  </dialog>
+
+  <!-- Lier armatures (planning Structure) : zone par zone, chaque armature et son coffrage,
+       proposition d'après les noms puis réglage à la main ; rien n'est écrit avant
+       « Enregistrer ». Construit par assets/js/ui/armatureLinkDialog.js -->
+  <dialog id="armatureLinkDialog" class="armature-link-dialog" aria-labelledby="armatureLinkTitle">
+    <div class="armature-link-dialog__header">
+      <h3 id="armatureLinkTitle">Lier armatures et coffrages</h3>
+      <button
+        type="button"
+        id="armatureLinkCloseBtn"
+        class="armature-link-dialog__close"
+        aria-label="Fermer"
+      >&times;</button>
+    </div>
+    <div class="armature-link-dialog__toolbar">
+      <label class="armature-link-dialog__zone">
+        Zone :
+        <select id="armatureLinkZone" data-service-context-navigation></select>
+      </label>
+      <button type="button" id="armatureLinkAutoBtn" class="armature-link-dialog__auto" aria-pressed="false">Lier automatiquement</button>
+      <button type="button" id="armatureLinkResetBtn" class="armature-link-dialog__reset">Annuler les changements</button>
+      <label class="armature-link-dialog__filter">
+        <input type="checkbox" id="armatureLinkFilter" data-service-context-navigation>
+        Seulement les armatures sans coffrage
+      </label>
+    </div>
+    <p id="armatureLinkStatus" class="armature-link-dialog__status" role="status" aria-live="polite" hidden></p>
+    <div id="armatureLinkBody" class="armature-link-dialog__body"></div>
+    <div class="armature-link-dialog__footer">
+      <p id="armatureLinkSummary" class="armature-link-dialog__summary" aria-live="polite"></p>
+      <button type="button" id="armatureLinkSaveBtn" class="armature-link-dialog__save">Enregistrer</button>
+    </div>
   </dialog>
 
   <!-- Statut / messages -->

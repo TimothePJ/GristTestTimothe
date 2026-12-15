@@ -19,6 +19,7 @@ import {
   updatePlanningManualStart,
   updatePlanningGroupZoneFromPlanningDrop,
   updatePlanningZoneFromZoneHeaderDrop,
+  applyArmatureFormworkLinks,
   addPlanningZoneRow,
   renameProjectZone,
   clearProjectZone,
@@ -42,10 +43,14 @@ import {
 import {
   DURATION_DEFAULT_MODES,
   DURATION_SLOTS,
+  DURATION_ZONE_ALL,
   buildDurationDefaultPlan,
   buildRawPlanningRowsById,
   collectDurationDefaultTypes,
+  countDurationDefaultUpdatesByType,
   describeDurationDefaultStats,
+  filterDurationDefaultGroupsByZone,
+  listDurationDefaultZones,
   normalizeDurationDefaultInput,
 } from "./services/durationDefaults.js";
 import {
@@ -122,6 +127,7 @@ import {
 } from "./services/syntheseFloorParameter.js";
 import { FLOOR_TEMPLATE } from "./services/syntheseFloorTemplate.js";
 import { createStructureLinkDialog } from "./ui/structureLinkDialog.js";
+import { createArmatureLinkDialog } from "./ui/armatureLinkDialog.js";
 import { buildFormworkStarts } from "./services/formworkStarts.js";
 import { createGlobalPlanningTable } from "./ui/globalPlanningTable.js";
 import { createGlobalPlanningController } from "./ui/globalPlanningController.js";
@@ -171,6 +177,8 @@ let durationDefaultsBusy = false;
 let planningExportBound = false;
 // Périmètre figé à l'ouverture de la fenêtre : lignes affichées + lignes brutes.
 let durationDefaultsScope = null;
+// Zone choisie dans la fenêtre « Durées » (DURATION_ZONE_ALL : toutes les zones).
+let durationDefaultsZone = DURATION_ZONE_ALL;
 const planningWarningListeners = new Set();
 let currentPlanningWarnings = [];
 let lastPlanningWarningsSignature = "";
@@ -1121,7 +1129,10 @@ function renderPlanningFromCache() {
 
 // Le périmètre exact de ce que l'utilisateur a sous les yeux : mêmes lignes, même
 // filtrage projet et zone que le rendu. Reconstruit depuis le cache, sans lecture.
-function getDisplayedPlanningGroups() {
+// Lignes du planning du projet : celles de la zone du bandeau, ou toutes les zones avec
+// `allZones` (fenêtre « Durées », qui a son propre choix de zone). `selectedZone` reste la zone
+// du bandeau dans les deux cas.
+function getDisplayedPlanningGroups({ allZones = false } = {}) {
   const selectedProject = state.selectedProject || "";
   if (!selectedProject || !Array.isArray(cachedPlanningRows)) {
     return { selectedProject, selectedZone: "", groups: [] };
@@ -1132,7 +1143,7 @@ function getDisplayedPlanningGroups() {
   const timelineData = buildTimelineDataFromPlanningRows(
     cachedPlanningRows,
     selectedProject,
-    normalizedZone,
+    allZones ? "" : normalizedZone,
     realisationTargets.get(),
     cachedPlanningReferenceReceptionLookup,
     getSharedZonesForSelectedProject()
@@ -1940,6 +1951,7 @@ function getDurationDefaultsElements() {
     root,
     form: document.getElementById("durationDefaultsForm"),
     scope: document.getElementById("durationDefaultsScope"),
+    zone: document.getElementById("durationDefaultsZone"),
     body: document.getElementById("durationDefaultsBody"),
     summary: document.getElementById("durationDefaultsSummary"),
     error: document.getElementById("durationDefaultsError"),
@@ -2005,6 +2017,16 @@ function refreshDurationDefaultsPreview(scope = durationDefaultsScope) {
   const hasInvalidInput = Boolean(
     els.body?.querySelector(".planning-duration-defaults-table__duration.is-invalid")
   );
+
+  // Colonne « À modifier » : ce que les durées saisies changent, type par type.
+  const changesByType = countDurationDefaultUpdatesByType(plan.updates, scope?.groups || []);
+  els.body?.querySelectorAll("tr[data-type-key]").forEach((row) => {
+    const cell = row.querySelector(".planning-duration-defaults-table__changes");
+    if (!cell) return;
+    const count = changesByType.get(String(row.dataset.typeKey || "")) || 0;
+    cell.textContent = count ? `${count} ligne${count > 1 ? "s" : ""}` : "—";
+    cell.classList.toggle("has-changes", count > 0);
+  });
 
   if (els.summary instanceof HTMLElement) {
     els.summary.textContent = hasInvalidInput
@@ -2087,6 +2109,11 @@ function buildDurationDefaultsRow(type) {
   modeCell.append(modeSelect);
   row.append(modeCell);
 
+  const changesCell = document.createElement("td");
+  changesCell.className = "planning-duration-defaults-table__changes";
+  changesCell.textContent = "—";
+  row.append(changesCell);
+
   return row;
 }
 
@@ -2096,7 +2123,7 @@ function renderDurationDefaultsBody(types) {
 
   if (!types.length) {
     els.body.innerHTML =
-      '<p class="planning-duration-defaults-dialog__empty">Aucune ligne de planning dans la sélection courante.</p>';
+      '<p class="planning-duration-defaults-dialog__empty">Aucune ligne de planning dans cette zone.</p>';
     return;
   }
 
@@ -2110,6 +2137,7 @@ function renderDurationDefaultsBody(types) {
         <th>${DURATION_DEFAULT_SLOT_COLUMNS[0].label}</th>
         <th>${DURATION_DEFAULT_SLOT_COLUMNS[1].label}</th>
         <th>Appliquer à</th>
+        <th>À modifier</th>
       </tr>
     </thead>
     <tbody></tbody>
@@ -2121,32 +2149,107 @@ function renderDurationDefaultsBody(types) {
   els.body.replaceChildren(table);
 }
 
+// Périmètre de la fenêtre « Durées » : toutes les lignes du projet, puis celles de la zone
+// choisie dans la fenêtre. Une zone qui n'existe plus revient à « toutes les zones ».
+function getDurationDefaultsScope(zoneValue = durationDefaultsZone) {
+  const scope = getDisplayedPlanningGroups({ allZones: true });
+  const zones = listDurationDefaultZones(scope.groups);
+  const zone = zones.some((item) => item.value === zoneValue) ? zoneValue : DURATION_ZONE_ALL;
+  return {
+    ...scope,
+    zones,
+    zone,
+    groups: filterDurationDefaultGroupsByZone(scope.groups, zone),
+  };
+}
+
+// Saisies du formulaire par type (texte tel que tapé, et mode) : elles survivent à un
+// changement de zone, qui redessine le tableau.
+function captureDurationDefaultsInputs() {
+  const els = getDurationDefaultsElements();
+  const saved = new Map();
+  els?.body?.querySelectorAll("tr[data-type-key]").forEach((row) => {
+    const values = {};
+    row.querySelectorAll("input[data-slot]").forEach((input) => {
+      values[input.dataset.slot] = input.value;
+    });
+    saved.set(String(row.dataset.typeKey || ""), {
+      values,
+      mode: row.querySelector(".planning-duration-defaults-table__mode")?.value || "",
+    });
+  });
+  return saved;
+}
+
+function restoreDurationDefaultsInputs(saved) {
+  const els = getDurationDefaultsElements();
+  if (!saved?.size) return;
+  els?.body?.querySelectorAll("tr[data-type-key]").forEach((row) => {
+    const entry = saved.get(String(row.dataset.typeKey || ""));
+    if (!entry) return;
+    row.querySelectorAll("input[data-slot]").forEach((input) => {
+      const value = entry.values?.[input.dataset.slot];
+      if (value == null) return;
+      input.value = value;
+      markDurationDefaultsInputValidity(input);
+    });
+    const mode = row.querySelector(".planning-duration-defaults-table__mode");
+    if (mode && entry.mode) mode.value = entry.mode;
+  });
+}
+
+// Dessine la fenêtre pour la zone choisie : liste des zones, ligne de périmètre, tableau des
+// types (saisies reprises), aperçu.
+function showDurationDefaultsScope(savedInputs = null) {
+  const els = getDurationDefaultsElements();
+  if (!els) return;
+  const scope = getDurationDefaultsScope(durationDefaultsZone);
+  durationDefaultsZone = scope.zone;
+  durationDefaultsScope = scope;
+
+  if (els.zone instanceof HTMLSelectElement) {
+    const options = [{ value: DURATION_ZONE_ALL, label: "Toutes les zones" }, ...scope.zones];
+    els.zone.replaceChildren(...options.map(({ value, label }) => {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label;
+      return option;
+    }));
+    els.zone.value = scope.zone;
+  }
+
+  const columns = APP_CONFIG.grist.planningTable?.columns || {};
+  renderDurationDefaultsBody(
+    collectDurationDefaultTypes(scope.groups, columns, scope.rawRowsById)
+  );
+  restoreDurationDefaultsInputs(savedInputs);
+
+  if (els.scope instanceof HTMLElement) {
+    const count = scope.groups.length;
+    els.scope.textContent =
+      `Projet ${scope.selectedProject} · ${count} ligne${count > 1 ? "s" : ""}` +
+      ` ${scope.zone ? "dans cette zone" : "dans toutes les zones"}.`;
+  }
+  refreshDurationDefaultsPreview();
+}
+
 function openDurationDefaultsDialog() {
   if (!requirePlanningEditing("appliquer des durées par défaut")) return;
 
   const els = getDurationDefaultsElements();
   if (!els) return;
 
-  const scope = getDisplayedPlanningGroups();
-  const { selectedProject, selectedZone, groups } = scope;
+  const { selectedProject, selectedZone } = getDisplayedPlanningGroups();
   if (!selectedProject) {
     setPlanningStatus("Selectionne d'abord un projet.");
     return;
   }
-  durationDefaultsScope = scope;
-
-  const columns = APP_CONFIG.grist.planningTable?.columns || {};
-  renderDurationDefaultsBody(
-    collectDurationDefaultTypes(groups, columns, scope.rawRowsById)
-  );
-
-  if (els.scope instanceof HTMLElement) {
-    els.scope.textContent =
-      `Projet ${selectedProject} · ${selectedZone ? `zone ${selectedZone}` : "toutes les zones"}` +
-      ` · ${groups.length} ligne${groups.length > 1 ? "s" : ""} affichée${groups.length > 1 ? "s" : ""}.`;
-  }
+  // La fenêtre s'ouvre sur la zone du bandeau ; elle se change ensuite dans la fenêtre.
+  durationDefaultsZone = selectedZone
+    ? `zone:${selectedZone.toLocaleLowerCase("fr")}`
+    : DURATION_ZONE_ALL;
   setDurationDefaultsError("");
-  refreshDurationDefaultsPreview();
+  showDurationDefaultsScope();
 
   if (typeof els.root.showModal === "function" && !els.root.open) {
     els.root.showModal();
@@ -2184,7 +2287,7 @@ async function applyDurationDefaults() {
   // Le périmètre est réévalué ici, pas repris de l'ouverture : le planning a pu être
   // rafraîchi entre-temps, et écrire sur des lignes périmées écraserait le travail
   // d'un autre.
-  durationDefaultsScope = getDisplayedPlanningGroups();
+  durationDefaultsScope = getDurationDefaultsScope(durationDefaultsZone);
   const plan = refreshDurationDefaultsPreview(durationDefaultsScope);
   if (!plan.updates.length) {
     setDurationDefaultsError("Aucune ligne à modifier avec ces réglages.");
@@ -2245,6 +2348,15 @@ function bindDurationDefaultsDialog() {
     refreshDurationDefaultsPreview();
   });
   els.body?.addEventListener("change", () => refreshDurationDefaultsPreview());
+
+  // Changer de zone redessine le tableau (lignes et comptes de la zone) en gardant les saisies.
+  els.zone?.addEventListener("change", () => {
+    if (durationDefaultsBusy) return;
+    const saved = captureDurationDefaultsInputs();
+    durationDefaultsZone = String(els.zone.value || "");
+    setDurationDefaultsError("");
+    showDurationDefaultsScope(saved);
+  });
 
   if (els.form instanceof HTMLFormElement) {
     els.form.addEventListener("submit", (event) => {
@@ -2660,6 +2772,69 @@ function bindStructureLinkDialog() {
     });
 }
 
+// Bouton « Lier armatures » de la frise Structure : une fenêtre montre, zone par zone, chaque
+// armature du projet et son coffrage (même zone, même numéro de groupe). « Lier
+// automatiquement » propose un coffrage aux armatures qui n'en ont pas, d'après les noms ; les
+// liens existants ne changent qu'à la main. « Enregistrer » écrit tout en une fois, avec les
+// règles du glisser d'une armature sur un coffrage, puis le planning se recharge.
+function armatureLinkEditState() {
+  if (window.GristServiceContext?.getState?.()?.accessMode !== "editable") {
+    return { editable: false, message: "Document en lecture seule : les liens ne peuvent pas être modifiés." };
+  }
+  if (!isPlanningEditingUnlocked()) {
+    return { editable: false, message: "Planning verrouillé : cliquez sur « Editer » pour modifier les liens." };
+  }
+  return { editable: true, message: "" };
+}
+
+function bindArmatureLinkDialog() {
+  if (EMBEDDED_PLANNING_SYNC_MODE || HEADER_ONLY_EMBEDDED_MODE) return;
+  const dialog = document.getElementById("armatureLinkDialog");
+  const button = document.getElementById("armatureLinkToggle");
+  if (!dialog || !button) return;
+  const armatureLinkDialog = createArmatureLinkDialog({
+    dialog,
+    title: document.getElementById("armatureLinkTitle"),
+    status: document.getElementById("armatureLinkStatus"),
+    body: document.getElementById("armatureLinkBody"),
+    autoButton: document.getElementById("armatureLinkAutoBtn"),
+    resetButton: document.getElementById("armatureLinkResetBtn"),
+    filter: document.getElementById("armatureLinkFilter"),
+    zoneSelect: document.getElementById("armatureLinkZone"),
+    summary: document.getElementById("armatureLinkSummary"),
+    saveButton: document.getElementById("armatureLinkSaveBtn"),
+    closeButton: document.getElementById("armatureLinkCloseBtn"),
+  }, {
+    loadRows: () => fetchPlanningRows(),
+    applyLinks: async (changes) => {
+      await applyArmatureFormworkLinks(changes);
+      return { ok: true };
+    },
+    onSaved: () => refreshPlanning({
+      sync: true,
+      forceLoad: true,
+      forceSync: true,
+      reason: "armature-link",
+    }),
+    getProjectName: () => state.selectedProject || "",
+    getEditState: armatureLinkEditState,
+    // La fenêtre s'ouvre sur la zone choisie dans le bandeau.
+    getInitialZone: () => state.selectedZone || "",
+    confirmDiscard: (count) => window.confirm(
+      `${count} changement${count > 1 ? "s" : ""} non enregistré${count > 1 ? "s" : ""} : fermer quand même ?`
+    ),
+  });
+  // Projet changé, ou passage à la Synthèse : la fenêtre montrait l'ancien — elle se ferme
+  // plutôt que de laisser écrire à côté.
+  window.GristServiceContext?.subscribe?.((context) => {
+    if (context?.selectedService === SYNTHESE_SERVICE_NAME) armatureLinkDialog.forceClose();
+    else armatureLinkDialog.closeIfStale();
+  });
+  button.addEventListener("click", () => {
+    void armatureLinkDialog.open();
+  });
+}
+
 // Vue Global : le planning Synthèse et le planning Structure du projet dans un même tableau,
 // en lecture seule. Le bouton « Global » du bandeau l'affiche à la place du planning du service
 // choisi ; ses deux tables sont lues pour le projet, tous services confondus.
@@ -2770,6 +2945,7 @@ async function bootstrap() {
     bindManageZoneModal();
     bindDurationDefaultsDialog();
     bindPlanningExport();
+    bindArmatureLinkDialog();
     setPlanningDurationEditHandler(handleDurationCellEdit);
     setPlanningManualStartHandler(handleManualStartEdit);
     setPlanningRetardJustificationHandler(handleRetardJustificationEdit);

@@ -134,6 +134,50 @@ export function buildDocumentTypeKey(typeDocLabel) {
   return toText(typeDocLabel).toLocaleUpperCase("fr");
 }
 
+// Choix de zone de la fenêtre : « toutes les zones » ou une zone, dont la valeur est préfixée
+// (« zone:<clé> ») parce que la clé des lignes sans zone est vide, comme « toutes ».
+export const DURATION_ZONE_ALL = "";
+const ZONE_VALUE_PREFIX = "zone:";
+const NO_ZONE_LABEL = "Sans zone";
+
+function zoneValueOf(group) {
+  return `${ZONE_VALUE_PREFIX}${toText(group?.zoneLabel).toLocaleLowerCase("fr")}`;
+}
+
+// Les zones des lignes, dans l'ordre de la frise ; les lignes sans zone à la fin.
+export function listDurationDefaultZones(groups = []) {
+  const zones = new Map();
+  (Array.isArray(groups) ? groups : []).forEach((group) => {
+    if (!isPlanningRow(group)) return;
+    const value = zoneValueOf(group);
+    if (!zones.has(value)) zones.set(value, { value, label: toText(group.zoneLabel) || NO_ZONE_LABEL });
+  });
+  const noZone = zones.get(ZONE_VALUE_PREFIX);
+  zones.delete(ZONE_VALUE_PREFIX);
+  return [...zones.values(), ...(noZone ? [noZone] : [])];
+}
+
+// Les lignes de la zone choisie (toutes, sans choix).
+export function filterDurationDefaultGroupsByZone(groups = [], zoneValue = DURATION_ZONE_ALL) {
+  const list = Array.isArray(groups) ? groups : [];
+  if (!toText(zoneValue)) return list;
+  return list.filter((group) => isPlanningRow(group) && zoneValueOf(group) === zoneValue);
+}
+
+// Combien de lignes le plan modifie, par type de document : l'aperçu de chaque ligne du formulaire.
+export function countDurationDefaultUpdatesByType(updates = [], groups = []) {
+  const typeKeyByRowId = new Map();
+  (Array.isArray(groups) ? groups : []).forEach((group) => {
+    if (isPlanningRow(group)) typeKeyByRowId.set(Number(group.rowId), buildDocumentTypeKey(group.typeDocLabel));
+  });
+  const counts = new Map();
+  (Array.isArray(updates) ? updates : []).forEach((update) => {
+    const typeKey = typeKeyByRowId.get(Number(update?.id));
+    if (typeKey) counts.set(typeKey, (counts.get(typeKey) || 0) + 1);
+  });
+  return counts;
+}
+
 // Un type de document par ligne du formulaire, avec de quoi désactiver les champs qui
 // n'ont aucun sens pour lui et annoncer combien de lignes il peut réellement toucher.
 export function collectDurationDefaultTypes(groups = [], columns = {}, rawRowsById = null) {
