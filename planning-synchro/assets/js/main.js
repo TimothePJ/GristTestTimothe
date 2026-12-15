@@ -69,7 +69,7 @@ import { buildProjectRealisationTargetLookup } from "./top/vendor/planningProjet
 import { buildInitialProjectViewport, buildCanonicalSharedViewport } from "./viewport/build.js";
 import { normalizeIsoDate } from "./viewport/normalize.js";
 import { createSyncController } from "./sync/controller.js";
-import { state, loadPersistedViewport, persistViewport } from "./state.js";
+import { state, loadPersistedViewport, createViewportPersister } from "./state.js";
 
 function todayIsoDate() {
   const now = new Date();
@@ -178,6 +178,20 @@ function projectRegistrySignature(projects) {
 // la relecture montre qu'AUTRE CHOSE que les colonnes de duree a bouge (une
 // phase deplacee, une ligne ajoutee), car cela concerne le pane HAUT que seul
 // loadProject() sait reconstruire.
+// Tables que la relecture EN PLACE du pane bas doit relire. `changedTables` :
+// celles annoncees par le signal (null = inconnues, donc les deux). `inFlight` :
+// celles d'une relecture encore en vol, que la nouvelle rend caduque (sa reponse
+// sera jetee, cf. chargeRefreshSeq) : on les reprend, sinon son changement serait
+// perdu. Un signal qui ne porte que Projets2 (la colonne de signal du relais,
+// catalogue inchange) ne demande rien a relire.
+function resolveChargeRefreshTables(changedTables, inFlight, timeSegmentTableName, planningProjectTableName) {
+  const announced = Array.isArray(changedTables) ? changedTables : null;
+  return {
+    timeSegment: Boolean(inFlight && inFlight.timeSegment) || !announced || announced.includes(timeSegmentTableName),
+    planning: Boolean(inFlight && inFlight.planning) || !announced || announced.includes(planningProjectTableName),
+  };
+}
+
 function classifyContextSignal(tables, timeSegmentTableName, projectsTableName, planningProjectTableName) {
   if (!Array.isArray(tables) || tables.length === 0) return "full";
   const isChargeTable = (tableName) => (
@@ -283,6 +297,8 @@ function bootstrapApp() {
   let topPaneResizer = null;
   let loadSeq = 0;
   let lastAppliedSelectionKey = "";
+  // Fenetre affichee, enregistree une fois le geste calme (cf. state.js).
+  const viewportPersister = createViewportPersister();
 
   // Fenetre "Assigner la charge de reference" (Tache 4) : montee/demontee au
   // meme rythme qu'`editing` (attachChargeEditing), juste a cote. Elle-meme
@@ -633,12 +649,12 @@ function bootstrapApp() {
     els.chargeEmpty.hidden = !paneVisibility.showEmptyMessage;
 
     // Bornes de la frise : l'union du previsionnel (pane bas : un segment plus tot
-    // que la premiere tache ouvre la frise jusqu'a lui) et des phases du
-    // planning. Sans ni l'un ni l'autre, une fenetre large autour d'aujourd'hui —
-    // sinon les bornes se refermaient sur le mois par defaut lui-meme, un seul
-    // mois atteignable et aucun pan possible pour en sortir. S'y ajoutent les
-    // mois des taches lissees (setProjectData plus haut) : un mois de depart
-    // passe peut les avancer bien avant le planning.
+    // que la premiere tache ouvre la frise jusqu'a lui), des phases du planning
+    // et, quelles que soient les donnees, d'au moins deux ans de part et d'autre
+    // d'aujourd'hui (chargePaneState.js, 2026-12-15 : FNV, planning sans date,
+    // s'enfermait dans ses 4 mois de segments). S'y ajoutent les mois des taches
+    // lissees (setProjectData plus haut) : un mois de depart passe peut les
+    // avancer bien avant le planning.
     controllerBounds = unionDateBounds(
       resolveChargeBounds({
         segmentBounds: bounds,
@@ -648,6 +664,14 @@ function bootstrapApp() {
       smoothing.getSmoothedBounds()
     );
 
+    // Fenetre d'OUVERTURE : calee sur les seules donnees du projet, exactement
+    // comme avant l'etendue minimale, qui ne change que jusqu'ou l'on peut aller.
+    // Sans aucune donnee datee, on retombe sur les bornes de la frise (ouverture
+    // sur aujourd'hui).
+    const openingBounds =
+      unionDateBounds(unionDateBounds(bounds, planBounds), smoothing.getSmoothedBounds()) ||
+      controllerBounds;
+
     const initialViewport = buildInitialProjectViewport({
       // Ancre GARANTIE dans les bornes : `firstPlanningDate` vient de
       // buildRowPhases alors que `planBounds` vient du builder vendorise, qui
@@ -655,10 +679,10 @@ function bootstrapApp() {
       // rabattrait la fenetre a un seul jour (cf. chargePaneState.js).
       firstPlanningDate: resolveViewportAnchorDate({
         firstPlanningDate,
-        bounds: controllerBounds,
+        bounds: openingBounds,
         todayIso: todayIsoDate(),
       }),
-      bounds: controllerBounds,
+      bounds: openingBounds,
     });
     // Only reuse a persisted window for the SAME project it was saved from
     // (persisted.projectId === project.id) AND only if it still fits the
@@ -710,7 +734,9 @@ function bootstrapApp() {
         // fenêtre du projet A sous l'identifiant du projet B, et B s'ouvrirait
         // sur la chronologie de A (le cas que loadPersistedViewport cherche
         // justement à empêcher).
-        persistViewport(appliedViewport, project);
+        // Regroupé : rappelé à chaque image d'un glisser, il écrivait localStorage
+        // à chaque image et réveillait les autres widgets de la page.
+        viewportPersister.schedule(appliedViewport, project);
         // Ne re-mesurer/re-borner que si le MODE a changé (bande d'axe) ; un pan
         // ou un zoom intra-mode ne change ni le nb de lignes ni l'axe.
         if (topPaneResizer && appliedViewport && appliedViewport.mode !== lastAppliedMode) {
@@ -839,6 +865,8 @@ function bootstrapApp() {
     // rien ne garantit, et la reponse PERIMEE ecrase la fraiche : le segment tout
     // juste cree disparait de l ecran. Une seule reponse compte, la DERNIERE partie.
     let chargeRefreshSeq = 0;
+    // Tables de la relecture en vol (cf. resolveChargeRefreshTables), null sinon.
+    let chargeTablesInFlight = null;
 
     // Relit les lignes du projet et redessine LE PANE BAS. Deux usages : le repli
     // des changements qu'on ne sait pas appliquer localement, et le
@@ -854,23 +882,41 @@ function bootstrapApp() {
     // Ce qui, dans Planning_Projet, ne concerne PAS la ligne Charge appartient au
     // pane HAUT : ce chemin ne sait pas le redessiner et retombe alors, en toute
     // conscience, sur le rechargement complet.
-    async function reloadChargeFromGrist() {
+    //
+    // `changedTables` (signal du relais) : seules ces tables sont relues, les
+    // autres sont reprises de la memoire. Sans liste (repli local) : les deux.
+    async function reloadChargeFromGrist(changedTables = null) {
+      const wanted = resolveChargeRefreshTables(
+        changedTables,
+        chargeTablesInFlight,
+        APP_CONFIG.grist.tables.timeSegment,
+        APP_CONFIG.grist.tables.planningProject
+      );
+      if (!wanted.timeSegment && !wanted.planning) return;
+      chargeTablesInFlight = wanted;
       const refreshSeq = ++chargeRefreshSeq;
       let refreshed;
       try {
-        refreshed = await fetchProjectData({ name: project.name, number: project.number });
+        refreshed = await fetchProjectData(
+          { name: project.name, number: project.number },
+          { only: wanted }
+        );
       } catch (error) {
         console.error("Erreur rechargement du plan de charge :", error);
         return;
       }
       // Reponse d une relecture DEPASSEE par une plus recente : la jeter. Sans
       // cela elle repeindrait un instantane plus ancien que celui deja a l ecran.
+      // La plus recente relit aussi ses tables (chargeTablesInFlight).
       if (seq !== loadSeq || refreshSeq !== chargeRefreshSeq || !chargeBoard || !controller) return;
+      chargeTablesInFlight = null;
 
-      const nextProjectRows = Array.isArray(refreshed.timeSegmentRows)
-        ? refreshed.timeSegmentRows
-        : [];
-      const nextAllRows = readAllTimeSegmentRows(refreshed);
+      const nextProjectRows = !wanted.timeSegment
+        ? projectTimeSegmentRows
+        : Array.isArray(refreshed.timeSegmentRows)
+          ? refreshed.timeSegmentRows
+          : [];
+      const nextAllRows = wanted.timeSegment ? readAllTimeSegmentRows(refreshed) : allTimeSegmentRows;
 
       // --- Planning_Projet -----------------------------------------------------
       //
@@ -879,9 +925,11 @@ function bootstrapApp() {
       // sait le reconstruire, on lui rend donc la main — c'est exactement le
       // comportement d'avant pour ces changements-la, on ne perd rien.
       const chargeColumns = pc.planningProject;
-      const nextPlanningRows = Array.isArray(refreshed.planningRows)
-        ? refreshed.planningRows
-        : [];
+      const nextPlanningRows = !wanted.planning
+        ? planningRows
+        : Array.isArray(refreshed.planningRows)
+          ? refreshed.planningRows
+          : [];
       if (
         planningRowsSignature(nextPlanningRows, chargeColumns, false) !==
         planningRowsSignature(planningRows, chargeColumns, false)
@@ -1195,7 +1243,7 @@ function bootstrapApp() {
     return true;
   }
 
-  async function refreshChargeUnlessCatalogChanged() {
+  async function refreshChargeUnlessCatalogChanged(tables = null) {
     const refresh = refreshChargeOnly;
     if (await projectCatalogHasChanged()) {
       reconcileAndLoad({ force: true });
@@ -1208,7 +1256,9 @@ function bootstrapApp() {
       reconcileAndLoad({ force: true });
       return;
     }
-    refresh();
+    // Seules les tables annoncees sont relues (Projets2, deja verifie, n'en fait
+    // pas partie).
+    refresh(tables);
   }
 
   function handleContextTablesChanged(signal) {
@@ -1223,12 +1273,12 @@ function bootstrapApp() {
       : "full";
 
     if (route === "charge") {
-      refreshChargeOnly();
+      refreshChargeOnly(tables);
       return;
     }
 
     if (route === "charge-si-catalogue-inchange") {
-      refreshChargeUnlessCatalogChanged().catch((error) => {
+      refreshChargeUnlessCatalogChanged(tables).catch((error) => {
         console.error("Verification du catalogue projets impossible :", error);
         reconcileAndLoad({ force: true });
       });
@@ -1370,6 +1420,11 @@ function bootstrapApp() {
     //   });
     // }
     window.addEventListener("storage", handleStorageEvent);
+    // La derniere fenetre affichee n'attend pas son minuteur si la page part.
+    window.addEventListener("pagehide", () => viewportPersister.flush());
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") viewportPersister.flush();
+    });
     window.GristServiceContext?.onServiceChange?.(handleServiceChange);
 
     // Le planning synchronisé croise quatre tables, toutes éditées depuis

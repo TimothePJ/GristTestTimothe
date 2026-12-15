@@ -27,6 +27,12 @@ import {
   toReferenceRetardStorageValue,
 } from "../../../../gestion-depenses2/assets/js/utils/planningReferenceDeadlines.js";
 import { isSyntheseTypeDoc } from "./syntheseTasks.js";
+import {
+  MANUAL_PLANNING_LINE,
+  isManualPlanningLine,
+  readManualStartInput,
+  replacesMsProjectLink,
+} from "./manualStart.js";
 
 const REFERENCES_TABLE_NAME = "References2";
 const REFERENCE_EMPTY_DATE_ISO = "1900-01-01";
@@ -2068,6 +2074,137 @@ export async function updatePlanningFromMsProjectDrop(drop = {}) {
 
   await applyUserActionsInChunks(actions);
   emitPlanningLinksChangeSignal(drop.xmlName);
+  const referenceDateLimiteUpdatedCount = await syncReferenceDateLimitesFromContext(
+    referenceSyncContext,
+    columns
+  );
+
+  return {
+    updatedCount: actions.length,
+    referenceDateLimiteUpdatedCount,
+  };
+}
+
+// Date de démarrage des travaux saisie à la main : ce qui sera écrit, calculé sans rien lire ni
+// écrire. C'est un dépôt MS Project sans tâche — mêmes dates, mêmes règles de groupe — où
+// Ligne_planning reçoit « Manuelle » (voir manualStart.js). Un coffrage dont le groupe a des
+// armatures les suit : la date se saisit sur une armature. Date vide : la ligne manuelle rend
+// son lien et son démarrage, sa barre reste où elle est ; sur toute autre ligne, c'est refusé.
+export function planPlanningManualStart(rows, { rowId, startIso = "" } = {}) {
+  const input = readManualStartInput(startIso);
+  if (!input.ok) {
+    throw new Error(input.error);
+  }
+
+  const { table, columns, recordId } = readMsProjectDropTarget({
+    rowId,
+    uniqueNumber: MANUAL_PLANNING_LINE,
+  });
+  const lignePlanningField = String(columns.lignePlanning || "Ligne_planning").trim();
+
+  if (input.iso) {
+    const plan = planPlanningMsProjectDrop(rows, {
+      rowId: recordId,
+      uniqueNumber: MANUAL_PLANNING_LINE,
+      xmlName: "",
+      msStartIso: input.iso,
+    });
+    const plannedFields = plan.fieldsByRowId.get(recordId) || {};
+    if (plannedFields[lignePlanningField] == null) {
+      throw new Error(
+        "Ce coffrage suit les armatures de son groupe : saisissez la date sur une armature."
+      );
+    }
+    // Un type que la règle de dates ne reconnaît pas (« Armature » au singulier) n'a pas de
+    // démarrage : la date partirait dans Date_limite, sur une ligne marquée « Manuelle ».
+    if (plannedFields[columns.demarragesTravaux || "Demarrages_travaux"] !== input.iso) {
+      const plannedRow = (Array.isArray(rows) ? rows : []).find(
+        (row) => Number(row?.[columns.id || "id"]) === recordId
+      );
+      throw new Error(
+        `Type de document non reconnu par le planning (« ${toText(plannedRow?.[columns.typeDoc || "Type_doc"])} ») : `
+        + "la date de démarrage ne peut pas y être saisie."
+      );
+    }
+    return plan;
+  }
+
+  const idCol = columns.id || "id";
+  const currentRow = (Array.isArray(rows) ? rows : []).find(
+    (row) => Number(row?.[idCol]) === recordId
+  );
+  if (!currentRow) {
+    throw new Error("Ligne Planning_Projet introuvable.");
+  }
+
+  // La cellule ne retire que ce qu'elle a posé : le lien d'une tâche MS Project reste.
+  if (!isManualPlanningLine(currentRow[lignePlanningField])) {
+    throw new Error(
+      "Cette date ne vient pas d'une saisie manuelle : « Initialiser » efface la ligne."
+    );
+  }
+
+  const fields = {
+    [lignePlanningField]: null,
+    [columns.demarragesTravaux || "Demarrages_travaux"]: null,
+  };
+  const nomXmlField = String(columns.nomXml || "Nom_XML").trim();
+  if (nomXmlField) fields[nomXmlField] = null;
+  const actions = [["UpdateRecord", table.sourceTable, recordId, fields]];
+
+  return {
+    actions,
+    fieldsByRowId: new Map(actions.map((action) => [Number(action[2]), action[3]])),
+  };
+}
+
+// Plannings MS Project dont un lien disparaît avec ces actions : ceux des lignes qui portaient
+// le numéro d'une de leurs tâches. Une ligne manuelle n'est liée à aucune tâche.
+function listReplacedMsProjectPlannings(rows, actions, columns = {}) {
+  const idCol = columns.id || "id";
+  const lignePlanningField = String(columns.lignePlanning || "Ligne_planning").trim();
+  const nomXmlField = String(columns.nomXml || "Nom_XML").trim();
+  const rowsById = new Map((rows || []).map((row) => [Number(row?.[idCol]), row]));
+
+  return actions
+    .map((action) => rowsById.get(Number(action?.[2])))
+    .filter((row) => replacesMsProjectLink(row?.[lignePlanningField]))
+    .map((row) => (nomXmlField ? toText(row?.[nomXmlField]) : ""));
+}
+
+export async function updatePlanningManualStart({ rowId, startIso = "" } = {}) {
+  // Une saisie illisible est refusée avant toute lecture.
+  const input = readManualStartInput(startIso);
+  if (!input.ok) {
+    throw new Error(input.error);
+  }
+  const { table, columns } = readMsProjectDropTarget({
+    rowId,
+    uniqueNumber: MANUAL_PLANNING_LINE,
+  });
+
+  const grist = getGrist();
+  if (!grist.docApi || typeof grist.docApi.applyUserActions !== "function") {
+    throw new Error("grist.docApi.applyUserActions(...) indisponible.");
+  }
+
+  const rows = await fetchTableRows(table.sourceTable);
+  const { actions } = planPlanningManualStart(rows, { rowId, startIso: input.iso });
+
+  const referenceSyncContext = await captureReferenceDateLimiteSyncContext(
+    rows,
+    actions,
+    table.sourceTable,
+    columns
+  );
+
+  await applyUserActionsInChunks(actions);
+  // Le widget MS Project ne relit sa colonne « Planning » que si un de ses liens a disparu ;
+  // plusieurs plannings touchés : il se relit par prudence (nom vide).
+  const replacedPlannings = [...new Set(listReplacedMsProjectPlannings(rows, actions, columns))];
+  if (replacedPlannings.length) {
+    emitPlanningLinksChangeSignal(replacedPlannings.length === 1 ? replacedPlannings[0] : "");
+  }
   const referenceDateLimiteUpdatedCount = await syncReferenceDateLimitesFromContext(
     referenceSyncContext,
     columns

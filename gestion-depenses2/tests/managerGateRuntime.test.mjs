@@ -102,8 +102,11 @@ function mountWatches({ failingStops = [] } = {}) {
     "let expenseDataRefreshBound = false;",
     "let expenseDataRefreshUnsubscribers = [];",
     "let expenseDataRefreshBindToken = 0;",
+    "let avancementRefreshStop = null;",
+    "let avancementRefreshKey = null;",
     extractFunction("bindExpenseDataRefresh"),
     extractFunction("unbindExpenseDataRefresh"),
+    extractFunction("stopAvancementRefresh"),
     "globalThis.__api = { bindExpenseDataRefresh, unbindExpenseDataRefresh };",
   ]);
   return { api, watches, timeOutLookups, errors };

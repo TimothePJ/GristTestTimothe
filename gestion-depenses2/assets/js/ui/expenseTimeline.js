@@ -866,20 +866,39 @@ function buildTeamManagementSummaryRoleEntries(project) {
     .filter(hasTeamSummaryValue);
 }
 
-function renderTeamSummaryRow(entries, kind, displayMode, valueSuffix) {
-  const kindEntries = entries.filter((entry) => hasTeamSummaryKindValue(entry, kind.key));
-  const totalMetric = kindEntries.reduce(
-    (sum, entry) => sum + getTeamSummaryMetric(entry, kind.key, displayMode),
-    0
+function getTeamSummaryKindTotal(entries, kindKey, displayMode) {
+  return entries
+    .filter((entry) => hasTeamSummaryKindValue(entry, kindKey))
+    .reduce((sum, entry) => sum + getTeamSummaryMetric(entry, kindKey, displayMode), 0);
+}
+
+// Les barres Previsionnel et Reel partagent une echelle : le plus grand des deux
+// totaux occupe toute la largeur, l'autre barre est raccourcie d'autant.
+function getTeamSummaryScaleMax(entries, displayMode) {
+  return Math.max(
+    0,
+    ...TEAM_SUMMARY_KINDS.map(({ key }) => getTeamSummaryKindTotal(entries, key, displayMode))
   );
+}
+
+function formatTeamSummaryBarWidth(totalMetric, scaleMax) {
+  const ratio = scaleMax > 0 ? Math.min(totalMetric / scaleMax, 1) : 1;
+  return Number((ratio * 100).toFixed(3));
+}
+
+function renderTeamSummaryRow(entries, kind, displayMode, valueSuffix, scaleMax) {
+  const kindEntries = entries.filter((entry) => hasTeamSummaryKindValue(entry, kind.key));
+  const totalMetric = getTeamSummaryKindTotal(entries, kind.key, displayMode);
 
   const barHtml = kindEntries.length
     ? `
-        <div class="team-summary-bar">
+        <div class="team-summary-bar" style="width:${formatTeamSummaryBarWidth(totalMetric, scaleMax)}%;">
           ${kindEntries
             .map((entry) => {
               const metricValue = getTeamSummaryMetric(entry, kind.key, displayMode);
-              const share = totalMetric > 0 ? (metricValue / totalMetric) * 100 : 0;
+              // Part de la largeur COMMUNE (pas de sa seule barre) : c'est elle
+              // qui dit si la valeur tient dans le segment.
+              const share = scaleMax > 0 ? (metricValue / scaleMax) * 100 : 0;
               const showInlineLabel = share >= 10;
               const segmentTitle = `${entry.name} - ${kind.label} : ${formatNumber(metricValue)} ${valueSuffix}`;
 
@@ -942,6 +961,7 @@ function renderTeamManagementSummary(project) {
   const groupingLabel = groupedByRole ? "Par role" : "Par personne";
   const unitLabel = displayMode === "days" ? "En jours" : "En euros";
   const valueSuffix = displayMode === "days" ? "j" : "\u20ac";
+  const scaleMax = getTeamSummaryScaleMax(entries, displayMode);
 
   return `
     <section class="team-summary-panel">
@@ -975,7 +995,7 @@ function renderTeamManagementSummary(project) {
       <div class="team-summary-layout">
         <div class="team-summary-rows">
           ${TEAM_SUMMARY_KINDS.map((kind) =>
-            renderTeamSummaryRow(entries, kind, displayMode, valueSuffix)
+            renderTeamSummaryRow(entries, kind, displayMode, valueSuffix, scaleMax)
           ).join("")}
         </div>
         <div class="team-summary-legend">

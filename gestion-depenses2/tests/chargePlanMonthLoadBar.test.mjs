@@ -414,6 +414,10 @@ function mountLoadData(tables) {
     syncStateToProjectStart: () => {},
     setChargePlanRangeStartDate: () => {},
     captureAppScroll: () => () => {},
+    // Rafraichissement cible et facturation par projet (cf. targetedRefresh.test.mjs).
+    bindAvancementRefresh: () => {},
+    loadData: async () => true,
+    normalizeAvancementIdentifier: (value) => String(value ?? "").trim(),
     renderApp: () => {
       calls.renderApp += 1;
     },
@@ -427,6 +431,7 @@ function mountLoadData(tables) {
       "let cachedProjectRows = null;",
       "let planningManagementHover = null;",
       "let lastRenderedProjectId = null;",
+      "let lastProjectDataTables = null;",
       extractFunction("performLoadData"),
       "globalThis.__api = { performLoadData };",
     ].join("\n\n"),

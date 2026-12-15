@@ -3261,3 +3261,55 @@ test("ancien noyau sans getManagedProjectNumbers : un admin gère toujours tout"
   assert.deepEqual(managedNumbers(state), ["100", "200", "300"]);
   assert.equal(state.canManageCurrentProject, true);
 });
+
+// gestion-depenses2 lit T_Avancement (facturation BaseDRTO, sans politique de
+// contexte) pour la seule affaire du projet affiché. Le numéro est demandé en
+// texte ET en nombre : selon le type de la colonne Grist, la cellule vaut l'un
+// ou l'autre, et le filtre compare au type près. La surveillance pose le même
+// filtre : une seule requête pour les deux.
+test("T_Avancement : lecture REST filtrée sur l'affaire, partagée avec la surveillance", async () => {
+  const harness = createRuntimeHarness({
+    rest: true,
+    restFetch: async () => restResponse([
+      { id: 1, fields: { avc_ID_Affaire: 252035, avc_Montant: 100 } },
+      { id: 2, fields: { avc_ID_Affaire: 242033, avc_Montant: 900 } },
+    ]),
+  });
+  await harness.api.whenReady();
+  const restFilter = { avc_ID_Affaire: ["252035", 252035] };
+
+  const unsubscribe = harness.api.watchContextTables(["T_Avancement"], () => {}, {
+    tableRestFilters: { T_Avancement: restFilter },
+  });
+  await flushAsyncWork();
+  const requestCount = harness.restRequests.length;
+  const table = await harness.grist.docApi.fetchTable("T_Avancement", { restFilter });
+
+  assert.ok(requestCount >= 1);
+  assert.equal(harness.restRequests.length, requestCount, "une seule requête pour les deux");
+  harness.restRequests.forEach((request) => {
+    assert.deepEqual(requestFilter(request), { avc_ID_Affaire: ["252035", 252035] });
+  });
+  // La défense cliente écarte ce que le serveur aurait rendu en trop.
+  assert.deepEqual(Array.from(table.id), [1]);
+  assert.equal(harness.fetchCount("T_Avancement"), 0);
+  unsubscribe();
+});
+
+test("T_Avancement sans REST : table lue une fois puis filtrée sur l'affaire, nombre ou texte", async () => {
+  const harness = createRuntimeHarness();
+  harness.tables.T_Avancement = {
+    id: [1, 2, 3],
+    avc_ID_Affaire: [252035, 242033, "252035"],
+    avc_Montant: [100, 900, 50],
+  };
+  await harness.api.whenReady();
+
+  const table = await harness.grist.docApi.fetchTable("T_Avancement", {
+    restFilter: { avc_ID_Affaire: ["252035", 252035] },
+  });
+
+  assert.deepEqual(Array.from(table.id), [1, 3]);
+  assert.equal(harness.restRequests.length, 0);
+  assert.equal(harness.fetchCount("T_Avancement"), 1);
+});

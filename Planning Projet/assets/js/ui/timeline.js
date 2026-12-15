@@ -19,6 +19,7 @@ import {
 } from "./planningRowWindow.js";
 import { createSerialSync, syncRowsAndBars } from "./planningDataSetSync.js";
 import { installInPlaceGroupOrdering } from "./planningGroupOrder.js";
+import { decorateStartCell, openStartCellEditor } from "./planningStartCell.js";
 
 let timelineInstance = null;
 let groupsDataSet = null;
@@ -36,7 +37,10 @@ let groupRecordFingerprints = new Map();
 let itemRecordFingerprints = new Map();
 let durationCellEditHandler = null;
 let durationCellEditBound = false;
+// Saisie ouverte dans une cellule : une durée, ou la date de démarrage des travaux.
 let activeDurationEditor = null;
+let manualStartHandler = null;
+let demarrageCellEditBound = false;
 let retardJustificationHandler = null;
 let planningClosureHandler = null;
 let planningInitializeHandler = null;
@@ -1696,6 +1700,50 @@ function bindDurationCellEditing(containerEl) {
   }, true);
 }
 
+// Saisie de la date de démarrage des travaux dans sa cellule (planningStartCell.js). Elle prend
+// la même place que la saisie d'une durée : une seule saisie ouverte à la fois, et la fenêtre de
+// lignes garde sa ligne dans la page pendant qu'on défile (editedDurationGroupId).
+function startDemarrageCellEditing(cellEl) {
+  if (!(cellEl instanceof HTMLElement) || !manualStartHandler) return;
+  if (!cellEl.classList.contains("editable-demarrage-cell")) return;
+  if (activeDurationEditor?.cellEl === cellEl) return;
+
+  if (activeDurationEditor) {
+    activeDurationEditor.cancel();
+    activeDurationEditor = null;
+  }
+
+  const editor = openStartCellEditor(cellEl, {
+    save: (request) => manualStartHandler(request),
+    onClose: () => {
+      if (activeDurationEditor === editor) {
+        activeDurationEditor = null;
+      }
+      releaseKeptRow();
+    },
+  });
+  activeDurationEditor = editor;
+}
+
+function bindDemarrageCellEditing(containerEl) {
+  if (!containerEl || demarrageCellEditBound) return;
+  demarrageCellEditBound = true;
+
+  containerEl.addEventListener("click", (event) => {
+    const targetEl = event.target;
+    if (!(targetEl instanceof Element)) return;
+    // Clic dans le champ déjà ouvert, ou sur son calendrier : il garde son effet.
+    if (targetEl.closest(".editable-demarrage-input")) return;
+
+    const cellEl = targetEl.closest(".group-row-grid .editable-demarrage-cell");
+    if (!(cellEl instanceof HTMLElement) || !containerEl.contains(cellEl)) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    startDemarrageCellEditing(cellEl);
+  }, true);
+}
+
 function normalizeRetardJustification(value) {
   return String(value ?? "").trim();
 }
@@ -3165,6 +3213,11 @@ function cloneSinglePlanningRowPreview(rowEl, payload, { isLinked = false, width
   preview.querySelectorAll(".editable-duration-cell").forEach((cell) => {
     if (!(cell instanceof HTMLElement)) return;
     cell.classList.remove("editable-duration-cell", "is-editing-duration", "is-saving-duration");
+    cell.removeAttribute("title");
+  });
+  preview.querySelectorAll(".editable-demarrage-cell").forEach((cell) => {
+    if (!(cell instanceof HTMLElement)) return;
+    cell.classList.remove("editable-demarrage-cell", "is-editing-demarrage", "is-saving-demarrage");
     cell.removeAttribute("title");
   });
 
@@ -5198,6 +5251,8 @@ function buildGroupLabelElement(group) {
   const demarrage = document.createElement("div");
   demarrage.className = "cell-demarrage";
   demarrage.textContent = String(group?.demarrageLabel ?? "");
+  // Un clic sur la cellule permet de saisir la date à la main (planningStartCell.js).
+  decorateStartCell(demarrage, group, { editingEnabled });
 
   const indice = document.createElement("div");
   indice.className = "cell-indice";
@@ -5245,10 +5300,13 @@ function buildGroupLabelElement(group) {
     realise,
     retards,
   ].forEach((cellEl) => {
-    const isEditableDuration = cellEl.classList.contains("editable-duration-cell");
+    // Une cellule où l'on saisit (durée, date de démarrage) ne fait pas glisser la ligne.
+    const isEditableCell =
+      cellEl.classList.contains("editable-duration-cell") ||
+      cellEl.classList.contains("editable-demarrage-cell");
     cellEl.setAttribute(
       "draggable",
-      editingEnabled && !isEditableDuration ? "true" : "false"
+      editingEnabled && !isEditableCell ? "true" : "false"
     );
   });
 
@@ -6101,6 +6159,11 @@ export function setPlanningDurationEditHandler(handler) {
   durationCellEditHandler = typeof handler === "function" ? handler : null;
 }
 
+// Date de démarrage des travaux saisie à la main : `handler({ rowId, startIso })`.
+export function setPlanningManualStartHandler(handler) {
+  manualStartHandler = typeof handler === "function" ? handler : null;
+}
+
 export function setPlanningRetardJustificationHandler(handler) {
   retardJustificationHandler = typeof handler === "function" ? handler : null;
 }
@@ -6581,6 +6644,7 @@ export function renderPlanningTimeline(timelineData = {}) {
     });
     bindHoverTooltip(container);
     bindDurationCellEditing(container);
+    bindDemarrageCellEditing(container);
     // Drag désactivé en mode embedded (synchronisation-plannings) : réservé à Planning Projet direct.
     if (!EMBEDDED_PLANNING_SYNC_MODE) {
       bindMsProjectRowDrop(container);

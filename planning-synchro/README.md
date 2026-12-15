@@ -171,14 +171,20 @@ tôt que la première tâche ouvre la frise jusqu'à son mois. Quand un lissage 
 actif, s'y ajoutent les **mois des tâches lissées** (`smoothing.getSmoothedBounds()`) :
 un mois de départ passé peut avancer des tâches bien avant le planning, et la
 frise s'ouvre jusqu'à elles, au chargement comme juste après un enregistrement
-(elle s'élargit alors sans jamais rétrécir). La fenêtre visible se déplace
+(elle s'élargit alors sans jamais rétrécir). **Quelles que soient les données**,
+les bornes couvrent au moins **deux ans avant aujourd'hui → deux ans après**
+(`bottom/chargePaneState.buildMinimumNavigationBounds`, 2026-12-15) : avant, elles
+se refermaient sur les seules données, et un projet au planning sans date (FNV,
+segments de novembre à février) enfermait l'utilisateur dans 4 mois, sans
+moyen d'aller poser un segment en octobre ou en mars. Des données plus lointaines
+élargissent encore, comme avant. La fenêtre visible se déplace
 librement dans ces bornes (toolbar / molette-zoom sur l'axe / glisser) et
 s'ouvre au maximum sur **5 ans** (`viewport.maxVisibleDays` = 1826 jours ; c'était
-14 mois jusqu'au 2026-10-26). Le dézoom s'arrête à l'**étendue des données** :
-jamais de fenêtre qui déborde des bornes, une fenêtre plus large est ramenée
-exactement sur elles (`sync/viewportMath.clampToBounds`). Un projet long (ou
-lissé loin en arrière) se dézoome donc sur plus d'un an, un projet court sur sa
-seule durée.
+14 mois jusqu'au 2026-10-26). Le dézoom s'arrête aux **bornes** : jamais de
+fenêtre qui déborde, une fenêtre plus large est ramenée exactement sur elles
+(`sync/viewportMath.clampToBounds`). La fenêtre **d'ouverture**, elle, reste calée
+sur les seules données du projet (`main.js`, `openingBounds`) : l'étendue
+minimale ne change que jusqu'où l'on peut aller, pas ce qu'on voit en arrivant.
 
 ## Pane haut = rendu Planning Projet exact (lecture seule, colonne Tâche)
 
@@ -345,11 +351,12 @@ chargement initial et le rafraîchissement post-écriture) :
   alors masqué, seul le message reste) ;
 - **ni l'un ni l'autre** → le pane bas est masqué.
 
-Les **bornes de la frise** sont l'union du prévisionnel et des phases du planning ;
-sans ni l'un ni l'autre, elles s'ouvrent sur **aujourd'hui ± 1 an** et la fenêtre
-s'ancre sur aujourd'hui — sinon elles se refermaient sur le mois par défaut
-lui-même, rendant tout déplacement impossible. La fenêtre initiale fait **~1 an**
-dans tous les cas (`APP_CONFIG.initialWindowDays`).
+Les **bornes de la frise** sont l'union du prévisionnel, des phases du planning
+et d'au moins **aujourd'hui ± 2 ans** ; sans ni prévisionnel ni phase, la
+fenêtre s'ancre sur aujourd'hui — autrefois les bornes se refermaient sur le
+mois par défaut lui-même, rendant tout déplacement impossible. La fenêtre
+d'ouverture fait **~1 an** au plus (`APP_CONFIG.initialWindowDays`), la seule
+durée des données quand elles sont plus courtes.
 
 > Auparavant, un projet sans le moindre segment se rendait **entièrement vide** :
 > `loadProject` passait `workers: []` au board. Aucune piste à cliquer, donc aucun

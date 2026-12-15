@@ -112,6 +112,22 @@ function splitExactStartDays(originIso, exactDays) {
   };
 }
 
+// Le planning du haut dessine au repos une fenetre plus large que son pane
+// (top/panBuffer.js), coupee par #ps-planning : seule la partie visible de sa
+// zone de barres compte pour les mesures. Tout autre element est mesure tel quel.
+function measureVisibleRect(element) {
+  if (!element || typeof element.getBoundingClientRect !== "function") return null;
+  const rect = element.getBoundingClientRect();
+  if (typeof document === "undefined") return rect;
+  const paneEl = document.querySelector(PLANNING_PANE_SELECTOR);
+  if (!paneEl || paneEl === element || !paneEl.contains(element)) return rect;
+  const pane = paneEl.getBoundingClientRect();
+  if (!(pane.width > 0) || rect.left >= pane.right || rect.right <= pane.left) return rect;
+  const left = Math.max(rect.left, pane.left);
+  const right = Math.min(rect.right, pane.right);
+  return { left, right, top: rect.top, bottom: rect.bottom, width: right - left, height: rect.height };
+}
+
 function normalizeWheelDeltaPx(event) {
   const delta = Number(event.deltaY) || 0;
   const unit = event.deltaMode === 1 ? WHEEL_LINE_PX : event.deltaMode === 2 ? WHEEL_PAGE_PX : 1;
@@ -266,9 +282,11 @@ export function createSyncController({ planningRenderer, chargeBoard, bounds, on
     // par requestAnimationFrame) : demandee depuis notre frame, elle partait a
     // la suivante et le planning du haut avait une image de retard sur le pane
     // bas. Demandee ici, dans l'evenement, elle part dans la MEME frame.
+    // `panning` : le pane haut decale alors un dessin elargi au lieu de faire
+    // redessiner vis a chaque image (top/panBuffer.js).
     const applyTopWindow = () => {
       if (typeof planningRenderer?.setWindow === "function") {
-        planningRenderer.setWindow(next.firstVisibleDate, next.rangeEndDate, next.offsetDays);
+        planningRenderer.setWindow(next.firstVisibleDate, next.rangeEndDate, next.offsetDays, { panning });
       }
     };
     if (immediate) applyTopWindow();
@@ -426,7 +444,7 @@ export function createSyncController({ planningRenderer, chargeBoard, bounds, on
       ];
       for (const selector of candidates) {
         const el = document.querySelector(selector);
-        const rect = el ? el.getBoundingClientRect() : null;
+        const rect = el ? measureVisibleRect(el) : null;
         if (rect && rect.width > 0) return rect;
       }
     }
@@ -536,7 +554,7 @@ export function createSyncController({ planningRenderer, chargeBoard, bounds, on
     }
     if (typeof document !== "undefined") {
       const el = document.querySelector(`${PLANNING_PANE_SELECTOR} .vis-panel.vis-center`);
-      if (el) return el.getBoundingClientRect().width;
+      if (el) return measureVisibleRect(el).width;
     }
     return 0;
   }

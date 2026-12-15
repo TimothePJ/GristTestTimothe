@@ -56,6 +56,14 @@ export class FakeElement {
     return this.children[0] || null;
   }
 
+  // Dans la page : rattaché, de parent en parent, au document factice.
+  get isConnected() {
+    for (let node = this; node; node = node.parentNode) {
+      if (node.tagName === "#DOCUMENT") return true;
+    }
+    return false;
+  }
+
   get nextElementSibling() {
     const siblings = this.parentNode?.children || [];
     return siblings[siblings.indexOf(this) + 1] || null;

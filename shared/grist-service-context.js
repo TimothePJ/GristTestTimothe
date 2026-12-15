@@ -1542,6 +1542,8 @@
     return /(add|ajout|create|cré|edit|modif|save|enregistr|suppr|delete|remove|retir|manage|gér|bulk|archive|valider|confirmer)/.test(marker);
   }
 
+  const READONLY_CONTROL_SELECTOR = "button, input, select, textarea, [contenteditable]";
+
   function applyReadonlyUi(contextSnapshot = getPublicState()) {
     if (!isAutomaticIntegration) return;
     if (!document.body) return;
@@ -1549,41 +1551,76 @@
     const readOnly = accessMode !== "editable";
     document.body.dataset.gristServiceReadonly = String(readOnly);
     document.body.dataset.gristServiceAccessMode = accessMode;
-    document.querySelectorAll("button, input, select, textarea, [contenteditable]").forEach((element) => {
-      if (!isWriteControl(element)) return;
-      element.dataset.serviceWriteControl = "true";
-      element.dataset.serviceContextAccessMode = accessMode;
-      if (readOnly) {
-        if ("disabled" in element) {
-          if (element.dataset.serviceContextDisabled !== "true") {
-            element.dataset.serviceContextWasDisabled = String(Boolean(element.disabled));
-          }
-          element.dataset.serviceContextDisabled = "true";
-          element.disabled = true;
-        }
-        if (element.hasAttribute("contenteditable")) {
-          if (element.dataset.serviceContextContenteditable == null) {
-            element.dataset.serviceContextContenteditable = element.getAttribute("contenteditable") || "true";
-          }
-          element.setAttribute("contenteditable", "false");
-        }
-        element.setAttribute("aria-disabled", "true");
-      } else {
-        if (element.dataset.serviceContextDisabled === "true") {
-          element.disabled = element.dataset.serviceContextWasDisabled === "true";
-          delete element.dataset.serviceContextDisabled;
-          delete element.dataset.serviceContextWasDisabled;
-        }
-        if (element.dataset.serviceContextContenteditable != null) {
-          element.setAttribute("contenteditable", element.dataset.serviceContextContenteditable);
-          delete element.dataset.serviceContextContenteditable;
-        }
-        element.removeAttribute("aria-disabled");
-      }
+    document.querySelectorAll(READONLY_CONTROL_SELECTOR).forEach((element) => {
+      applyReadonlyUiToControl(element, accessMode, readOnly);
     });
     if (!readonlyObserver) {
-      readonlyObserver = new MutationObserver(() => applyReadonlyUi(getPublicState()));
+      readonlyObserver = new MutationObserver(applyReadonlyUiToMutations);
       readonlyObserver.observe(document.body, { childList: true, subtree: true });
+    }
+  }
+
+  // Une modification de la page ne concerne que ce qu'elle ajoute, et le
+  // contrôle dont le contenu (donc peut-être le libellé) a changé : le reste a
+  // déjà été traité, et tout changement de droits repasse par applyReadonlyUi.
+  // Reparcourir tout le document à chaque modification coûtait cher aux widgets
+  // qui redessinent sans cesse : plus de la moitié du script d'un glisser de la
+  // frise de planning-synchro, dont vis-timeline ajoute et retire des éléments à
+  // chaque image.
+  function applyReadonlyUiToMutations(records) {
+    if (!isAutomaticIntegration || !document.body) return;
+    const contextSnapshot = getPublicState();
+    const accessMode = contextSnapshot?.accessMode || getCurrentAccessMode();
+    const readOnly = accessMode !== "editable";
+    const visited = new Set();
+    const visit = (element) => {
+      if (visited.has(element)) return;
+      visited.add(element);
+      applyReadonlyUiToControl(element, accessMode, readOnly);
+    };
+    const ELEMENT_NODE = 1;
+    (records || []).forEach((record) => {
+      const target = record.target && record.target.nodeType === ELEMENT_NODE ? record.target : null;
+      const owner = target && target.closest(READONLY_CONTROL_SELECTOR);
+      if (owner) visit(owner);
+      Array.from(record.addedNodes || []).forEach((node) => {
+        if (!node || node.nodeType !== ELEMENT_NODE) return;
+        if (node.matches(READONLY_CONTROL_SELECTOR)) visit(node);
+        node.querySelectorAll(READONLY_CONTROL_SELECTOR).forEach(visit);
+      });
+    });
+  }
+
+  function applyReadonlyUiToControl(element, accessMode, readOnly) {
+    if (!isWriteControl(element)) return;
+    element.dataset.serviceWriteControl = "true";
+    element.dataset.serviceContextAccessMode = accessMode;
+    if (readOnly) {
+      if ("disabled" in element) {
+        if (element.dataset.serviceContextDisabled !== "true") {
+          element.dataset.serviceContextWasDisabled = String(Boolean(element.disabled));
+        }
+        element.dataset.serviceContextDisabled = "true";
+        element.disabled = true;
+      }
+      if (element.hasAttribute("contenteditable")) {
+        if (element.dataset.serviceContextContenteditable == null) {
+          element.dataset.serviceContextContenteditable = element.getAttribute("contenteditable") || "true";
+        }
+        element.setAttribute("contenteditable", "false");
+      }
+      element.setAttribute("aria-disabled", "true");
+    } else {
+      if (element.dataset.serviceContextDisabled === "true") {
+        element.disabled = element.dataset.serviceContextWasDisabled === "true";
+        delete element.dataset.serviceContextDisabled;
+        delete element.dataset.serviceContextWasDisabled;
+      }
+      if (element.dataset.serviceContextContenteditable != null) {
+        element.setAttribute("contenteditable", element.dataset.serviceContextContenteditable);
+        delete element.dataset.serviceContextContenteditable;
+      }
+      element.removeAttribute("aria-disabled");
     }
   }
 

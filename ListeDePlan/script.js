@@ -2343,7 +2343,38 @@ function setupPrintOrderDrag(list, itemSelector, dataKey) {
   });
 }
 
-function openPrintOptionsDialog(availableTypes, availableZones) {
+// Choix « Avec / Sans les indices » de la fenêtre d'impression, comme pour l'export Excel.
+// Coche le dernier choix confirmé (« Avec » au départ). Dans un projet sans indice diffusé,
+// seul « Sans » reste possible, sans effacer ce dernier choix.
+// Renvoie la fonction à appeler à la confirmation : elle donne le choix et le retient.
+function preparePrintIndicesChoice(dialog, hasIndices) {
+  const withRadio = dialog?.querySelector?.('input[name="printIndices"][value="with"]');
+  const withoutRadio = dialog?.querySelector?.('input[name="printIndices"][value="without"]');
+  if (!withRadio || !withoutRadio) return () => hasIndices;
+
+  const withDetail = withRadio.closest?.("label")?.querySelector(".export-option-detail");
+  if (withDetail) {
+    if (withDetail.dataset.defaultText === undefined) {
+      withDetail.dataset.defaultText = withDetail.textContent;
+    }
+    withDetail.textContent = hasIndices
+      ? withDetail.dataset.defaultText
+      : "Aucun indice diffusé dans ce projet.";
+  }
+
+  const includeIndices = hasIndices && dialog.__printIncludeIndices !== false;
+  withRadio.disabled = !hasIndices;
+  withRadio.checked = includeIndices;
+  withoutRadio.checked = !includeIndices;
+
+  return () => {
+    const chosen = hasIndices && withRadio.checked;
+    if (hasIndices) dialog.__printIncludeIndices = chosen;
+    return chosen;
+  };
+}
+
+function openPrintOptionsDialog(availableTypes, availableZones, { hasIndices = true } = {}) {
   return new Promise((resolve) => {
     const dialog = document.getElementById("dlg-print-options");
     const typeList = document.getElementById("printTypeOrderList");
@@ -2354,10 +2385,13 @@ function openPrintOptionsDialog(availableTypes, availableZones) {
     if (!dialog || !typeList || !zoneList || !cancelBtn || !confirmBtn || typeof dialog.showModal !== "function") {
       resolve({
         orderedTypes: [...getDefaultPrintSelectedTypes(availableTypes)],
-        orderedZones: [...getDefaultPrintSelectedZones(availableZones)]
+        orderedZones: [...getDefaultPrintSelectedZones(availableZones)],
+        includeIndices: hasIndices
       });
       return;
     }
+
+    const confirmIndicesChoice = preparePrintIndicesChoice(dialog, hasIndices);
 
     const selectedTypes = getDefaultPrintSelectedTypes(availableTypes);
     typeList.innerHTML = "";
@@ -2417,7 +2451,7 @@ function openPrintOptionsDialog(availableTypes, availableZones) {
         alert("Selectionnez au moins une zone a imprimer.");
         return;
       }
-      closeWith({ orderedTypes, orderedZones });
+      closeWith({ orderedTypes, orderedZones, includeIndices: confirmIndicesChoice() });
     };
     const onClose = () => {
       const value = Object.prototype.hasOwnProperty.call(dialog, "__printResult")
@@ -2433,6 +2467,8 @@ function openPrintOptionsDialog(availableTypes, availableZones) {
     dialog.addEventListener("cancel", onCancel);
     dialog.addEventListener("close", onClose);
     dialog.showModal();
+    // showModal donne le focus au premier champ (« Avec ») : on le met sur le choix coché.
+    dialog.querySelector('input[name="printIndices"]:checked')?.focus();
   });
 }
 
@@ -2446,7 +2482,7 @@ function matchesCurrentPrintZones(record, orderedZones) {
   return orderedZones.includes(getZoneDropdownOptionValue(record?.Zone));
 }
 
-function buildPrintContainer(selectedProject, orderedTypes, orderedZones) {
+function buildPrintContainer(selectedProject, orderedTypes, orderedZones, { includeIndices = true } = {}) {
   const container = document.createElement("div");
   container.id = "plans-print-output";
   container.style.position = "absolute";
@@ -2478,7 +2514,9 @@ function buildPrintContainer(selectedProject, orderedTypes, orderedZones) {
     typeSection.appendChild(title);
 
     if (typeof renderRowsForSelectedType === "function") {
-      renderRowsForSelectedType(typeSection, rowsForType, normalizedProject, type, orderedZones, null, {
+      // Sans les indices : une liste d'indices vide ne laisse que N° Document et Désignation.
+      const selectedIndices = includeIndices ? null : [];
+      renderRowsForSelectedType(typeSection, rowsForType, normalizedProject, type, orderedZones, selectedIndices, {
         datedIndicesOnly: true,
         includeNextIndiceColumn: false,
         interactive: false,
@@ -2542,8 +2580,8 @@ async function savePlansPdfFromChildren(selectedProject, children) {
   doc.save(`${selectedProject} - Plans.pdf`);
 }
 
-async function generatePlansPdfFromOrderedTypes(selectedProject, orderedTypes, orderedZones) {
-  const printContainer = buildPrintContainer(selectedProject, orderedTypes, orderedZones);
+async function generatePlansPdfFromOrderedTypes(selectedProject, orderedTypes, orderedZones, { includeIndices = true } = {}) {
+  const printContainer = buildPrintContainer(selectedProject, orderedTypes, orderedZones, { includeIndices });
 
   try {
     const children = Array.from(printContainer.querySelectorAll("h2, h3, table"));
@@ -2627,20 +2665,19 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     const availableZones = getPrintAvailableZoneValues(selectedProject);
+    // Sans indice diffusé, la fenêtre ne laisse que « Sans les indices ».
     const availableIndices = getPrintAvailableIndexValues(selectedProject);
-    if (availableIndices.length === 0) {
-      alert("Aucun indice a imprimer.");
-      return;
-    }
-
-    const printSelection = await openPrintOptionsDialog(availableTypes, availableZones);
+    const printSelection = await openPrintOptionsDialog(availableTypes, availableZones, {
+      hasIndices: availableIndices.length > 0
+    });
     if (!printSelection) return;
 
     syncMainTypeSelectionFromPrintOrder(printSelection.orderedTypes, availableTypes);
     await generatePlansPdfFromOrderedTypes(
       selectedProject,
       printSelection.orderedTypes,
-      printSelection.orderedZones
+      printSelection.orderedZones,
+      { includeIndices: printSelection.includeIndices !== false }
     );
   }, true);
 });

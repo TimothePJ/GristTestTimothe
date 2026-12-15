@@ -1844,6 +1844,14 @@ export function buildTimelineDataFromPlanningRows(
     compareZoneKeys
   );
 
+  // Groupes (zone + numéro) qui ont des armatures : leur coffrage les suit, il ne reçoit pas de
+  // date de démarrage à lui. Même règle que le dépôt d'une tâche MS Project (zone requise).
+  const armatureGroupKeys = new Set(
+    rows
+      .filter((row) => row.groupCompositeKey && isArmaturesTypeDoc(row.typeDoc))
+      .map((row) => row.groupCompositeKey)
+  );
+
   const groups = [];
   const items = [];
   let groupSortIndex = 0;
@@ -1855,6 +1863,18 @@ export function buildTimelineDataFromPlanningRows(
     const groupId = `g-${row.rowId ?? `${row.id2 || "x"}-${row.lignePlanning || "x"}-${rowFallbackIndex}`}`;
     const realiseValue =
       toNumber(row.realise) ?? computePlanningRealiseValue(row.typeDoc, row.indice, row.targetIndice);
+    const followsArmatures =
+      isCoffrageTypeDoc(row.typeDoc) &&
+      Boolean(row.zoneKey) &&
+      armatureGroupKeys.has(row.groupCompositeKey);
+    // Les types auxquels la frise dessine une barre (voir plus bas) : les seuls qui ont un démarrage.
+    const isDrawnType =
+      isCoffrageTypeDoc(row.typeDoc) ||
+      isArmaturesTypeDoc(row.typeDoc) ||
+      isNdcTypeDoc(row.typeDoc) ||
+      isCoupesTypeDoc(row.typeDoc) ||
+      isDemolitionTypeDoc(row.typeDoc) ||
+      isCustomTypeDoc(row.typeDoc);
 
     // Groupe avec champs de tri explicites (pour vis-timeline)
     groups.push({
@@ -1886,6 +1906,10 @@ export function buildTimelineDataFromPlanningRows(
       dureeFinDemarrageEditable: Boolean(row.dureeFinDemarrageEditable),
       demarrageLabel: row.demarrage ?? "",
       demarrageIso: row.demarrageIso ?? "",
+      // La date de démarrage peut-elle être saisie à la main sur cette ligne ? Pas sur un coffrage
+      // qui suit les armatures de son groupe, ni sur un type que la frise ne sait pas dessiner.
+      demarrageFollowsArmatures: followsArmatures,
+      demarrageEditable: isDrawnType && !followsArmatures,
       lignePlanningLabel: row.lignePlanning ?? "",
       indiceLabel: row.indice ?? "",
       realiseLabel: row.realise ?? "",

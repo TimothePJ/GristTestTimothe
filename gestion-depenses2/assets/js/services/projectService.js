@@ -267,8 +267,24 @@ export function getPlanningTasksOverlappingRange(planningTasks, startAt, endAt) 
     });
 }
 
+// Meme regle que getPlanningTasksOverlappingRange, sans construire ni trier la
+// liste : seul le nombre compte ici.
 export function countPlanningTasksOverlappingRange(planningTasks, startAt, endAt) {
-  return getPlanningTasksOverlappingRange(planningTasks, startAt, endAt).length;
+  const overlapWindow = getPlanningTasksOverlapWindow(startAt, endAt);
+  if (!overlapWindow) {
+    return 0;
+  }
+
+  const { rangeStart, rangeEnd } = overlapWindow;
+  let count = 0;
+  (planningTasks || []).forEach((task) => {
+    const taskStart = task?.startAt instanceof Date ? getDayFloor(task.startAt) : null;
+    const taskEnd = task?.endAt instanceof Date ? getDayCeil(task.endAt) : null;
+    if (taskStart && taskEnd && taskStart <= rangeEnd && taskEnd >= rangeStart) {
+      count += 1;
+    }
+  });
+  return count;
 }
 
 function chooseMostFrequentRole(roleCounts) {
@@ -321,6 +337,19 @@ function compareWorkersByName(leftWorker, rightWorker) {
   }
 
   return toFiniteNumber(leftWorker?.id, 0) - toFiniteNumber(rightWorker?.id, 0);
+}
+
+// Une tache du planning ne peut correspondre a un plan de la liste que si le
+// projet, le numero et le type sont identiques : c'est l'identite obligatoire de
+// findBestPlanningDocumentMatches, qui ecarte toutes les autres. Ranger les
+// taches par cette cle evite de comparer chaque plan a toutes les taches du
+// projet. Sur HOTEL DIEU (environ 600 plans pour 1 525 taches), ce rapprochement
+// prenait plus d'une seconde a chaque chargement et figeait les animations des
+// graphiques. Le resultat ne change pas. Les identites recues sont deja
+// normalisees (buildPlanningDocumentIdentity), comme celles que compare
+// findBestPlanningDocumentMatches.
+function getMandatoryPlanningIdentityKey(identity) {
+  return [identity?.project, identity?.documentNumber, identity?.typeDocument].join("||");
 }
 
 export function buildExpenseData({
@@ -394,14 +423,18 @@ export function buildExpenseData({
   });
 
   const planningColumns = columns.planningProject;
+  // Taches du planning par projet, puis par identite obligatoire (cf.
+  // getMandatoryPlanningIdentityKey) : chaque plan de la liste n'est compare
+  // qu'aux taches qui peuvent lui correspondre.
   const planningDocumentCandidatesByProjectId = new Map();
   (planningProjectRows || []).forEach((row) => {
     if (!planningColumns) return;
     const planningProjectKey = normalizeLookupText(row?.[planningColumns.projectName]);
     const linkedProjects = projectsByPlanningKey.get(planningProjectKey) || [];
     linkedProjects.forEach((project) => {
-      const projectCandidates = planningDocumentCandidatesByProjectId.get(project.id) || [];
-      projectCandidates.push({
+      const candidatesByIdentity =
+        planningDocumentCandidatesByProjectId.get(project.id) || new Map();
+      const candidate = {
         row,
         projectId: project.id,
         rowId: Number(row?.[planningColumns.id]),
@@ -415,8 +448,12 @@ export function buildExpenseData({
           designation:
             row?.[planningColumns.taskName] ?? row?.[planningColumns.taskNameAlt],
         }),
-      });
-      planningDocumentCandidatesByProjectId.set(project.id, projectCandidates);
+      };
+      const identityKey = getMandatoryPlanningIdentityKey(candidate.identity);
+      const sameIdentity = candidatesByIdentity.get(identityKey) || [];
+      sameIdentity.push(candidate);
+      candidatesByIdentity.set(identityKey, sameIdentity);
+      planningDocumentCandidatesByProjectId.set(project.id, candidatesByIdentity);
     });
   });
 
@@ -485,16 +522,19 @@ export function buildExpenseData({
     };
 
     linkedProjects.forEach((project) => {
+      const target = {
+        project: project.name,
+        service: avancementRecordBase.Service,
+        documentNumber: avancementRecordBase.NumeroDocument,
+        typeDocument: avancementRecordBase.Type_document,
+        zone: avancementRecordBase.Zone,
+        designation: avancementRecordBase.Designation,
+      };
       const matches = findBestPlanningDocumentMatches(
-        {
-          project: project.name,
-          service: avancementRecordBase.Service,
-          documentNumber: avancementRecordBase.NumeroDocument,
-          typeDocument: avancementRecordBase.Type_document,
-          zone: avancementRecordBase.Zone,
-          designation: avancementRecordBase.Designation,
-        },
-        planningDocumentCandidatesByProjectId.get(project.id) || [],
+        target,
+        planningDocumentCandidatesByProjectId
+          .get(project.id)
+          ?.get(getMandatoryPlanningIdentityKey(buildPlanningDocumentIdentity(target))) || [],
         (candidate) => candidate.identity
       );
       const planningMatch = matches.length === 1 ? matches[0] : null;

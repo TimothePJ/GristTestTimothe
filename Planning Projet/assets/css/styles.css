@@ -1256,6 +1256,75 @@ body.planning-row-dragging {
   color: #475569 !important;
 }
 
+/* Date de démarrage des travaux saisie à la main : la cellule « Démarrage Travaux » se clique
+   comme une cellule de durée (mêmes couleurs), un champ date s'y ouvre. */
+#planningTimeline .group-row-grid .editable-demarrage-cell {
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+#planningTimeline .group-row-grid .editable-demarrage-cell:hover {
+  background: #eef6ff;
+}
+
+#planningTimeline .group-row-grid.row-type-coupes .editable-demarrage-cell:hover {
+  background: #a3e8c4 !important;
+}
+
+#planningTimeline .group-row-grid.row-type-coupes .editable-demarrage-cell.is-editing-demarrage {
+  background: #b8e8d0 !important;
+}
+
+#planningTimeline .group-row-grid.row-type-demolition .editable-demarrage-cell:hover {
+  background: #f5b0b0 !important;
+}
+
+#planningTimeline .group-row-grid.row-type-demolition .editable-demarrage-cell.is-editing-demarrage {
+  background: #f5cfcf !important;
+}
+
+/* Le champ date déborde d'une colonne étroite : il passe au-dessus de la cellule voisine. */
+#planningTimeline .group-row-grid .editable-demarrage-cell.is-editing-demarrage {
+  position: relative;
+  z-index: 2;
+  padding: 2px 6px !important;
+  overflow: visible !important;
+  background: #eaf3ff;
+  border-radius: 4px;
+}
+
+#planningTimeline .group-row-grid .editable-demarrage-cell .editable-demarrage-input {
+  color-scheme: light;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 124px;
+  height: 26px;
+  border: 1px solid #93c5fd;
+  border-radius: 4px;
+  padding: 2px 4px;
+  font: inherit;
+  font-weight: 600;
+  color: #1e3a8a !important;
+  background: #ffffff !important;
+  caret-color: #1e3a8a;
+  outline: none;
+  box-shadow: inset 0 0 0 1px rgba(147, 197, 253, 0.25);
+}
+
+#planningTimeline .group-row-grid .editable-demarrage-cell .editable-demarrage-input:focus {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.2);
+}
+
+#planningTimeline .group-row-grid .editable-demarrage-cell.is-saving-demarrage {
+  opacity: 0.7;
+}
+
+#planningTimeline .group-row-grid .editable-demarrage-cell.is-saving-demarrage .editable-demarrage-input {
+  background: #f8fafc !important;
+  color: #475569 !important;
+}
+
 #planningTimeline .group-row-grid .cell-id2,
 #planningTimeline .group-row-grid .cell-task,
 #planningTimeline .group-row-grid .cell-ligne-planning,

@@ -16,6 +16,28 @@ import {
   aggregatePlanningItems,
   getFirstPhaseDate,
 } from "./phases.js";
+import {
+  PAN_GUARD_SCREENS,
+  buildPanBuffer,
+  panBufferCovers,
+  panTranslatePx,
+  measureDrawnScale,
+} from "./panBuffer.js";
+
+// Classe posee sur le conteneur pendant un glisser (et le temps que vis revienne
+// a la fenetre exacte) : calques pour les elements decales, axe coupe a son
+// panneau (cf. styles.css).
+const PANNING_CLASS = "ps-planning--panning";
+// Delai sans changement de fenetre apres lequel le dessin elargi est prepare.
+const REST_BUFFER_DELAY_MS = 350;
+// Elements decales pendant un glisser : contenu des lignes, grille, axe des
+// dates et ligne « aujourd'hui ». Chacun est coupe par son panneau.
+const PAN_TARGET_SELECTORS = [
+  ".vis-panel.vis-center > .vis-content",
+  ".vis-panel.vis-center > .ps-today-line",
+  ".vis-panel.vis-top > .vis-time-axis",
+  ".vis-panel.vis-background.vis-vertical > .vis-time-axis",
+];
 
 const DAY_MS = 24 * 3600 * 1000;
 // Pixel buffer around the visible window for the item-windowing filter
@@ -152,6 +174,56 @@ export function createPlanningRenderer(containerEl) {
   // MINUTE so it stays in lock-step with the past/current split (which the builder
   // computes at build time) — same minute, no real-time drift. See updateTodayLine.
   let todayInstantMs = startOfMinuteMs(Date.now());
+  // Glisser (cf. panBuffer.js). `drawn` : ce que vis a REELLEMENT dessine, releve
+  // apres chacun de ses dessins (debut de fenetre + echelle). `requestedStartMs` :
+  // debut de la fenetre a montrer. Le decalage applique vaut toujours la
+  // difference des deux : nul au repos, il compense pendant un geste ET pendant
+  // l'image ou vis n'a pas encore redessine (il redessine a l'image suivante).
+  // `panBuffer` : fenetre elargie demandee a vis pendant un glisser, null sinon.
+  let drawn = null;
+  let requestedStartMs = null;
+  let requestedEndMs = null;
+  let panBuffer = null;
+  // Largeurs a la taille normale du pane (reference de l'echelle) : racine vis et
+  // zone des barres. Mesurees quand vis montre la fenetre exacte.
+  let exactRootWidthPx = 0;
+  let exactCenterWidthPx = 0;
+
+  function getPanTargets() {
+    if (!(containerEl instanceof HTMLElement)) return [];
+    return PAN_TARGET_SELECTORS
+      .map((selector) => containerEl.querySelector(selector))
+      .filter((element) => element instanceof HTMLElement);
+  }
+
+  function applyPanTranslate() {
+    if (!(containerEl instanceof HTMLElement)) return;
+    const translatePx = panTranslatePx(drawn, requestedStartMs);
+    const value = translatePx === 0 ? "" : `${translatePx}px 0px`;
+    getPanTargets().forEach((element) => {
+      if (element.style.translate !== value) element.style.translate = value;
+    });
+    // Repos atteint : plus de calques ni d'axe coupe.
+    if (!panBuffer && translatePx === 0) containerEl.classList.remove(PANNING_CLASS);
+  }
+
+  // Apres chaque dessin de vis : releve ce qui est a l'ecran, puis recale.
+  function recordDrawnWindow() {
+    if (!timeline) return;
+    const visWindow = typeof timeline.getWindow === "function" ? timeline.getWindow() : null;
+    const startMs = visWindow && visWindow.start ? new Date(visWindow.start).getTime() : NaN;
+    const util = timeline.body && timeline.body.util;
+    const endMs = visWindow && visWindow.end ? new Date(visWindow.end).getTime() : NaN;
+    const pxPerMs = measureDrawnScale(util && util.toScreen, startMs);
+    drawn = pxPerMs && endMs > startMs ? { startMs, endMs, pxPerMs } : null;
+    applyPanTranslate();
+  }
+
+  // Le conteneur est-il visible et mesurable (pas la vue Graphique) ?
+  function getRootWidthPx() {
+    const rootEl = containerEl instanceof HTMLElement ? containerEl.querySelector(".vis-timeline") : null;
+    return rootEl instanceof HTMLElement ? rootEl.offsetWidth : 0;
+  }
 
   // Draw the red "today" line ourselves, as a child of the ROWS panel
   // (.vis-panel.vis-center) only — never over the date axis. It is positioned with
@@ -285,6 +357,7 @@ export function createPlanningRenderer(containerEl) {
     // to the split instead of drifting until the next manual zoom.
     if (typeof timeline.on === "function") {
       timeline.on("changed", updateTodayLine);
+      timeline.on("changed", recordDrawnWindow);
     }
   }
 
@@ -349,20 +422,125 @@ export function createPlanningRenderer(containerEl) {
   // `offsetDays` : fraction de jour au-dela de startDate (glisser au pixel pres,
   // sync/controller.js). vis place sa fenetre a la milliseconde, il suffit donc
   // de decaler les deux bornes d'autant.
-  function setWindow(startDate, endDate, offsetDays = 0) {
+  //
+  // Dessin elargi (panBuffer.js) : au repos, vis dessine une fenetre plus large
+  // que le pane, preparee sans que rien ne bouge (prepareRestBuffer) ; une
+  // fenetre qu'il couvre ne demande alors aucun dessin, seulement un decalage.
+  // `panning` (glisser en cours) : si la fenetre approche du bord dessine, vis
+  // redessine une fenetre elargie centree sur elle. Hors glisser, une fenetre non
+  // couverte (zoom, saut de date) est dessinee exactement, a la largeur normale.
+  function setWindow(startDate, endDate, offsetDays = 0, { panning = false } = {}) {
     if (!timeline) return;
     const offset = Number(offsetDays);
     const offsetMs = offset > 0 && offset < 1 ? offset * DAY_MS : 0;
     const startAt = new Date(new Date(startDate + "T00:00:00").getTime() + offsetMs);
     const endAt = new Date(new Date(endDate + "T23:59:59").getTime() + offsetMs);
-    lastWindowStartMs = startAt.getTime();
-    lastWindowEndMs = endAt.getTime();
+    const startMs = startAt.getTime();
+    const endMs = endAt.getTime();
+    requestedStartMs = startMs;
+    requestedEndMs = endMs;
+    scheduleRestBuffer();
+
+    // Couvert par le dessin elargi : rien a redessiner. Pendant un glisser, avec
+    // une garde, pour qu'aucune bande vide n'apparaisse au bord.
+    if (panBufferCovers(panBuffer, startMs, endMs, panning ? PAN_GUARD_SCREENS : 0)) {
+      applyPanTranslate();
+      return;
+    }
+    // Glisser, ou deja elargi (zoom, saut de date) : nouveau dessin elargi. Sa
+    // largeur ne depend pas du zoom (une largeur d'ecran de chaque cote) : vis
+    // redessine sans changer de largeur, ce qui l'obligerait a tout re-mesurer.
+    if ((panning || panBuffer) && drawBuffer(startMs, endMs)) return;
+
+    if (panBuffer) {
+      panBuffer = null;
+      timeline.setOptions({ width: "100%" });
+    }
+    lastWindowStartMs = startMs;
+    lastWindowEndMs = endMs;
     // Re-window the item set BEFORE moving the view so vis never briefly holds an
     // out-of-window item unpositioned at the left edge.
     applyWindowedItems();
     timeline.setWindow(startAt, endAt, { animation: false });
     updateTodayLine();
+    // Jusqu'au prochain dessin de vis, le decalage garde l'ancien dessin en place.
+    applyPanTranslate();
   }
+
+  // Demande a vis une fenetre elargie centree sur [startMs, endMs], a l'echelle du
+  // dessin actuel. Rend false si le pane n'est pas mesurable (vue Graphique, pas
+  // encore dessine).
+  function drawBuffer(startMs, endMs) {
+    if (!panBuffer && !containerEl.classList.contains(PANNING_CLASS)) {
+      // Pane au repos a sa largeur normale, fenetre exacte dessinee : ce sont les
+      // largeurs de reference.
+      exactRootWidthPx = getRootWidthPx();
+      exactCenterWidthPx = drawn ? drawn.pxPerMs * (drawn.endMs - drawn.startMs) : 0;
+    }
+    if (!(exactRootWidthPx > 0) || !(exactCenterWidthPx > 0) || !(endMs > startMs)) return false;
+    // Echelle de la fenetre demandee a la largeur normale : celle du pane bas.
+    const nextBuffer = buildPanBuffer({
+      startMs,
+      endMs,
+      pxPerMs: exactCenterWidthPx / (endMs - startMs),
+      rootWidthPx: exactRootWidthPx,
+    });
+    if (!nextBuffer) return false;
+    const widthChanged = !panBuffer || panBuffer.rootWidthPx !== nextBuffer.rootWidthPx;
+    panBuffer = nextBuffer;
+    containerEl.classList.add(PANNING_CLASS);
+    lastWindowStartMs = nextBuffer.startMs;
+    lastWindowEndMs = nextBuffer.endMs;
+    applyWindowedItems();
+    timeline.setWindow(new Date(nextBuffer.startMs), new Date(nextBuffer.endMs), { animation: false });
+    if (widthChanged) timeline.setOptions({ width: `${nextBuffer.rootWidthPx}px` });
+    updateTodayLine();
+    applyPanTranslate();
+    return true;
+  }
+
+  // Au repos (plus aucun changement de fenetre depuis REST_BUFFER_DELAY_MS) :
+  // prepare le dessin elargi autour de la fenetre affichee, ou le recentre s'il
+  // est trop pres d'un bord. Le prochain glisser n'a alors plus qu'a decaler.
+  let restBufferTimer = null;
+  function scheduleRestBuffer() {
+    if (restBufferTimer != null) clearTimeout(restBufferTimer);
+    restBufferTimer = setTimeout(prepareRestBuffer, REST_BUFFER_DELAY_MS);
+  }
+
+  function prepareRestBuffer() {
+    restBufferTimer = null;
+    if (!timeline || !Number.isFinite(requestedStartMs) || !Number.isFinite(requestedEndMs)) return;
+    if (panBufferCovers(panBuffer, requestedStartMs, requestedEndMs, PAN_GUARD_SCREENS)) return;
+    drawBuffer(requestedStartMs, requestedEndMs);
+  }
+
+  // Le pane change de largeur (fenetre du navigateur, separateur) : le dessin
+  // elargi n'est plus a la bonne echelle. Retour a la fenetre exacte, a la
+  // largeur normale ; le repos suivant le reprepare.
+  function resetBufferOnResize() {
+    if (!timeline || !panBuffer || !Number.isFinite(requestedStartMs)) return;
+    panBuffer = null;
+    timeline.setOptions({ width: "100%" });
+    lastWindowStartMs = requestedStartMs;
+    lastWindowEndMs = requestedEndMs;
+    applyWindowedItems();
+    timeline.setWindow(new Date(requestedStartMs), new Date(requestedEndMs), { animation: false });
+    updateTodayLine();
+    applyPanTranslate();
+    scheduleRestBuffer();
+  }
+
+  let containerWidthPx = 0;
+  const resizeObserver =
+    typeof ResizeObserver === "function" && containerEl instanceof HTMLElement
+      ? new ResizeObserver(() => {
+        const width = containerEl.clientWidth;
+        if (containerWidthPx && width && width !== containerWidthPx) resetBufferOnResize();
+        containerWidthPx = width;
+      })
+      : null;
+  if (resizeObserver) resizeObserver.observe(containerEl);
 
   // Reset the internal vertical scroll to the FIRST rows. vis-timeline keeps its
   // own vertical scroll offset when content exceeds maxHeight (verticalScroll);
@@ -431,6 +609,16 @@ export function createPlanningRenderer(containerEl) {
     lastWindowStartMs = null;
     lastWindowEndMs = null;
     appliedItemIds = new Set();
+    drawn = null;
+    requestedStartMs = null;
+    requestedEndMs = null;
+    panBuffer = null;
+    exactRootWidthPx = 0;
+    exactCenterWidthPx = 0;
+    if (restBufferTimer != null) clearTimeout(restBufferTimer);
+    restBufferTimer = null;
+    if (resizeObserver) resizeObserver.disconnect();
+    if (containerEl instanceof HTMLElement) containerEl.classList.remove(PANNING_CLASS);
   }
 
   return {

@@ -15,6 +15,8 @@ import {
   updatePlanningReferenceDetails,
   planPlanningMsProjectDrop,
   updatePlanningFromMsProjectDrop,
+  planPlanningManualStart,
+  updatePlanningManualStart,
   updatePlanningGroupZoneFromPlanningDrop,
   updatePlanningZoneFromZoneHeaderDrop,
   addPlanningZoneRow,
@@ -69,6 +71,7 @@ import {
   setPlanningViewportBounds,
   setPlanningVisualAggregateMode,
   setPlanningDurationEditHandler,
+  setPlanningManualStartHandler,
   setPlanningRetardJustificationHandler,
   setPlanningClosureHandler,
   setPlanningReferenceDetailsHandler,
@@ -1256,6 +1259,55 @@ async function handleDurationCellEdit({
     setPlanningStatus(
       `Erreur mise à jour ${slotLabel.toLowerCase()} : ${error.message}`
     );
+    throw error;
+  }
+}
+
+// La date de démarrage saisie à la main se voit tout de suite : le lien « Manuelle » et les
+// dates sont calculés sur les lignes affichées, par la fonction même que l'écriture utilise.
+// Rend le retour arrière.
+function showManualStartOptimistically(request) {
+  try {
+    const { fieldsByRowId } = planPlanningManualStart(cachedPlanningRows, request);
+    return optimisticPlanningRows.show(fieldsByRowId);
+  } catch (_error) {
+    // Saisie refusée ou ligne absente des lignes affichées : l'écriture, qui relit la table, le dira.
+    return () => {};
+  }
+}
+
+// Clic sur la cellule « Démarrage Travaux » : la date de démarrage des travaux est saisie à la
+// main, sans tâche MS Project. La ligne porte « Manuelle » dans Ligne_planning et ses dates
+// remontent de cette date, comme après le dépôt d'une tâche. Date vide : la date manuelle est retirée.
+async function handleManualStartEdit({ rowId, startIso = "" } = {}) {
+  assertPlanningEditing("saisir une date de démarrage");
+
+  const request = { rowId: Number(rowId), startIso: toText(startIso) };
+  let undoOptimisticStart = () => {};
+
+  try {
+    setPlanningStatus(
+      request.startIso
+        ? "Enregistrement de la date de démarrage..."
+        : "Retrait de la date de démarrage manuelle..."
+    );
+    // Le planning montre la date tout de suite ; l'écriture puis la relecture la confirment.
+    undoOptimisticStart = showManualStartOptimistically(request);
+    await updatePlanningManualStart(request);
+    await refreshPlanning({
+      sync: true,
+      forceLoad: true,
+      forceSync: true,
+      reason: "manual-start",
+    });
+    setPlanningStatus(
+      request.startIso
+        ? `Date de démarrage saisie à la main : ${request.startIso.split("-").reverse().join("/")}`
+        : "Date de démarrage manuelle retirée."
+    );
+  } catch (error) {
+    undoOptimisticStart();
+    setPlanningStatus(`Date de démarrage : ${error.message}`);
     throw error;
   }
 }
@@ -2719,6 +2771,7 @@ async function bootstrap() {
     bindDurationDefaultsDialog();
     bindPlanningExport();
     setPlanningDurationEditHandler(handleDurationCellEdit);
+    setPlanningManualStartHandler(handleManualStartEdit);
     setPlanningRetardJustificationHandler(handleRetardJustificationEdit);
     setPlanningClosureHandler(handlePlanningClosureAction);
     if (!EMBEDDED_PLANNING_SYNC_MODE) {

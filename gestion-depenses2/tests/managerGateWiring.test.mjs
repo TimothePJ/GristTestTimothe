@@ -19,7 +19,7 @@ const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 test("performLoadData évalue la porte avant de lire les tables de données", () => {
   const source = body(/async function performLoadData\([\s\S]*?\n\}/, "performLoadData");
   const gateIndex = source.indexOf("evaluateManagerGate()");
-  const fetchIndex = source.indexOf("fetchProjectDataTables()");
+  const fetchIndex = source.indexOf("fetchProjectDataTables(");
   assert.ok(gateIndex >= 0 && fetchIndex > gateIndex);
   assert.match(source, /if \(!gate\.open\) \{[\s\S]*?showClosedManagerGate\(gate\);[\s\S]*?return false;/);
   assert.match(source, /filterManagedProjectRows\(cachedProjectRows, gate\)/);
@@ -64,7 +64,7 @@ test("fermer la porte annule le chargement en cours et vide la sélection", () =
 });
 
 test("renderApp commence par la porte et ne montre aucun projet porte fermée", () => {
-  const source = body(/function renderApp\(\)\s*\{[\s\S]*?\n\}/, "renderApp");
+  const source = body(/function renderApp\([^)]*\)\s*\{[\s\S]*?\n\}/, "renderApp");
   assert.ok(source.indexOf("renderManagerGate(gate)") < source.indexOf("renderProjectOptions("));
   assert.match(source, /const selectedProject = gate\.open \? getSelectedProject\(\) : null;/);
 });

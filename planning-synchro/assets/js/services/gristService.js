@@ -267,9 +267,19 @@ async function resolveTimeOutTableId() {
 // Charge Planning_Projet (filtre par NomProjet), TimeSegment + ProjectTeam
 // (filtres par NumeroProjet) pour un projet donne. Team + Time-Out sont
 // recuperes globalement (non filtres) pour construire l'index d'absences.
-export async function fetchProjectData({ name, number }) {
+// `only` : relecture EN PLACE du pane bas (main.js, reloadChargeFromGrist), qui
+// n'a besoin que des tables annoncees modifiees : `{ planning, timeSegment }`.
+// Une table non demandee n'est pas relue et vaut null dans la reponse ;
+// ProjectTeam, Team et Time-Out, dont ce chemin ne se sert pas, ne le sont
+// jamais. Avant, chaque segment modifie (ici ou ailleurs) relisait les six
+// tables, dont Planning_Projet, la plus grosse du widget. Sans `only` (chargement
+// d'un projet) : tout, comme avant.
+export async function fetchProjectData({ name, number }, { only = null } = {}) {
   const t = APP_CONFIG.grist.tables;
-  const timeOutTableId = await resolveTimeOutTableId();
+  const readPlanning = !only || Boolean(only.planning);
+  const readTimeSegment = !only || Boolean(only.timeSegment);
+  const readPeople = !only;
+  const timeOutTableId = readPeople ? await resolveTimeOutTableId() : null;
   const [
     planningRows,
     timeSegmentRows,
@@ -278,22 +288,29 @@ export async function fetchProjectData({ name, number }) {
     teamRows,
     timeOutRows,
   ] = await Promise.all([
-    fetchTableRows(t.planningProject).catch(() => []),
-    fetchTableRows(t.timeSegment).catch(() => []),
+    readPlanning ? fetchTableRows(t.planningProject).catch(() => []) : null,
+    readTimeSegment ? fetchTableRows(t.timeSegment).catch(() => []) : null,
     // Lecture NON FILTREE, pour la seule barre de charge mensuelle de la fenetre
     // segment (voir le commentaire d'`allTimeSegmentRows` plus bas). La lecture
     // ordinaire ci-dessus reste filtree projet + service : c'est elle qui
     // alimente la vue projet, et le pane bas ne doit rien montrer d'autre.
-    fetchTableRows(t.timeSegment, { fullTable: true }).catch(() => null),
-    fetchTableRows(t.projectTeam).catch(() => []),
-    fetchTableRows(t.team).catch(() => []),
-    fetchTableRows(timeOutTableId).catch(() => []),
+    readTimeSegment ? fetchTableRows(t.timeSegment, { fullTable: true }).catch(() => null) : null,
+    readPeople ? fetchTableRows(t.projectTeam).catch(() => []) : null,
+    readPeople ? fetchTableRows(t.team).catch(() => []) : null,
+    readPeople ? fetchTableRows(timeOutTableId).catch(() => []) : null,
   ]);
   const pc = APP_CONFIG.grist.columns;
+  const projectTimeSegmentRows = readTimeSegment
+    ? timeSegmentRows.filter((r) => String(r?.[pc.timeSegment.projectNumber] ?? "").trim() === String(number).trim())
+    : null;
   return {
-    planningRows: planningRows.filter((r) => String(r?.[pc.planningProject.projectName] ?? "").trim() === name),
-    timeSegmentRows: timeSegmentRows.filter((r) => String(r?.[pc.timeSegment.projectNumber] ?? "").trim() === String(number).trim()),
-    projectTeamRows: projectTeamRows.filter((r) => String(r?.[pc.projectTeam.projectNumber] ?? "").trim() === String(number).trim()),
+    planningRows: readPlanning
+      ? planningRows.filter((r) => String(r?.[pc.planningProject.projectName] ?? "").trim() === name)
+      : null,
+    timeSegmentRows: projectTimeSegmentRows,
+    projectTeamRows: readPeople
+      ? projectTeamRows.filter((r) => String(r?.[pc.projectTeam.projectNumber] ?? "").trim() === String(number).trim())
+      : null,
     // Lignes TimeSegment BRUTES, tous projets et tous SERVICES confondus. Deux
     // filtres les perdaient : celui par projet fait ici meme, et — beaucoup moins
     // visible — celui que shared/grist-service-context.js applique d'office a
