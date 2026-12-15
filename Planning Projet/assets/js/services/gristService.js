@@ -2921,10 +2921,60 @@ export async function initializePlanningRow(rowId) {
     updates[columns.nomXml] = null;
   }
 
+  // Données d'entrée illisibles : la ligne est initialisée quand même.
+  const referenceActions = await buildReferenceClearActionsForInitializedRow(recordId, columns)
+    .catch(() => []);
+
   await grist.docApi.applyUserActions([
     ["UpdateRecord", table.sourceTable, recordId, updates],
+    ...referenceActions,
   ]);
+  _planningRowsCache = null;
   emitPlanningLinksChangeSignal();
+  if (referenceActions.length) {
+    emitReferenceDataChangeSignal();
+  }
+}
+
+// Une ligne initialisée n'a plus de barre : ses données d'entrée n'ont plus de date limite
+// ni de retard. Leur durée en semaines (DureeLimite) reste, et recalera la date limite quand
+// la ligne recevra une date. Les références archivées ne bougent pas, comme dans « Détails ».
+async function buildReferenceClearActionsForInitializedRow(recordId, columns = {}) {
+  const table = APP_CONFIG.grist.planningTable;
+  const idCol = columns.id || "id";
+  const planningRows = _planningRowsCache ?? await fetchTableRows(table.sourceTable);
+  const row = planningRows.find((candidate) => Number(candidate?.[idCol]) === recordId);
+  if (!row) return [];
+
+  const referenceRows = filterReferenceRowsForPlanningRows(
+    (await fetchReferenceRowsForPlanningRows([row], columns))
+      .filter((referenceRow) => !isArchivedReferenceRow(referenceRow)),
+    [row],
+    columns
+  );
+  const linkedRows = findLinkedReferenceRowsFromLookup(
+    row,
+    buildLinkedReferenceLookup(referenceRows),
+    columns
+  );
+
+  return linkedRows
+    .map((referenceRow) => {
+      const referenceId = Number(referenceRow?.id);
+      if (!Number.isInteger(referenceId) || referenceId <= 0) return null;
+      const fields = {};
+      if (formatReferenceDateIso(referenceRow?.DateLimite)) {
+        fields.DateLimite = REFERENCE_EMPTY_DATE_ISO;
+      }
+      // Un retard nul (0) n'est pas un retard : rien à réécrire.
+      if (toReferenceRetardStorageValue(referenceRow?.Retard)) {
+        fields.Retard = "";
+      }
+      return Object.keys(fields).length
+        ? ["UpdateRecord", REFERENCES_TABLE_NAME, referenceId, fields]
+        : null;
+    })
+    .filter(Boolean);
 }
 
 export async function reorganizePlanningRowForTypeChange({ rowId, oldTypeDoc, newTypeDoc }) {
