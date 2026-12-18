@@ -60,3 +60,15 @@ test("limite de fin : repère rouge en pointillé, barre et jalon en rouge quand
   assert.match(source, /shape\.overLimit \? "stg-task is-over-limit" : "stg-task"/);
   assert.match(source, /shape\.overLimit \? "stg-milestone is-over-limit" : "stg-milestone"/);
 });
+
+// Trait de diffusion : plein (la limite de fin est pointillée), vert / rouge / gris.
+test("diffusion : groupe stg-diffusion avec trait, petit rond et titre ; trait plein vert, orange ou gris", () => {
+  assert.match(source, /shape\.type === "diffusion"/);
+  assert.match(source, /`stg-diffusion is-\$\{shape\.tone\}`/);
+  assert.match(source, /svgElement\("title", \{\}, shape\.title\)/);
+  assert.match(source, /svgElement\("circle", \{ class: "stg-diffusion-dot"/);
+  assert.match(css, /\.stg-diffusion\.is-on-time\s*\{[^}]*#2e7d32/);
+  assert.match(css, /\.stg-diffusion\.is-late\s*\{[^}]*#b45309/);
+  assert.match(css, /\.stg-diffusion\.is-neutral\s*\{[^}]*#8a8a8a/);
+  assert.equal(/\.stg-diffusion[^{]*\{[^}]*stroke-dasharray/.test(css), false, "trait plein");
+});

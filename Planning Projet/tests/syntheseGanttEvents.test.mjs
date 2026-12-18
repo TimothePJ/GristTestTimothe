@@ -47,6 +47,10 @@ class FakeElement {
     nodes.forEach((node) => this.appendChild(node));
   }
 
+  append(...nodes) {
+    nodes.forEach((node) => this.appendChild(node));
+  }
+
   addEventListener(type, listener) {
     if (!this.listeners.has(type)) this.listeners.set(type, []);
     this.listeners.get(type).push(listener);
@@ -897,4 +901,118 @@ test("toutes les lignes visibles : le dessin est le dessin complet", () => {
   context.scroller.rectHeight = 5000;
   drawLines(context);
   assertSameDrawing(drawingOf(context), freshDrawing({ period: WINDOW }));
+});
+
+// Trait de diffusion : il capte la souris (info-bulle) mais tout geste qui le vise se comporte
+// comme sur le fond du Gantt à cet endroit.
+function addTick(context) {
+  return context.layer.appendChild(new FakeElement("g"));
+}
+
+test("trait de diffusion : glisser et Ctrl + molette comme sur le fond du Gantt", () => {
+  const context = setup();
+  const tick = addTick(context);
+  context.scroller.rectLeft = 0;
+  dispatch(tick, "pointerdown", { button: 0, pointerId: 1, clientX: 200 });
+  assert.ok(context.scroller.classes.has("is-panning"));
+  dispatch(tick, "pointermove", { pointerId: 1, buttons: 1, clientX: 100 });
+  assert.equal(context.calls.length, 1);
+  dispatch(context.scroller, "pointerup", { pointerId: 1 });
+  const wheel = dispatch(tick, "wheel", { deltaY: -100, deltaMode: 0, ctrlKey: true, clientX: 200 });
+  assert.equal(wheel.defaultPrevented, true);
+  assert.equal(context.calls.length, 2);
+  const plain = dispatch(tick, "wheel", { deltaY: 100, deltaMode: 0, ctrlKey: false, clientX: 200 });
+  assert.equal(plain.defaultPrevented, false);
+});
+
+test("trait de diffusion : clic, double clic et menu contextuel rejoués sur la cellule dessous", () => {
+  const context = setup();
+  const tick = addTick(context);
+  globalThis.document.elementsFromPoint = () => [tick, context.layer, context.rowRight, context.scroller];
+  globalThis.MouseEvent = class { constructor(type, init) { this.type = type; Object.assign(this, init); } };
+  const received = [];
+  ["click", "dblclick", "contextmenu"].forEach((type) => context.rowRight.addEventListener(type, (event) => received.push([type, event.clientX, event.clientY])));
+  const reachedScroller = [];
+  context.scroller.addEventListener("click", () => reachedScroller.push(true));
+  context.rowRight.dispatchEvent = (copy) => { dispatch(context.rowRight, copy.type, copy); return true; };
+  ["click", "dblclick", "contextmenu"].forEach((type) => {
+    const event = dispatch(tick, type, { clientX: 120, clientY: 30, stopPropagation() { this.stopped = true; } });
+    assert.equal(event.stopped, true);
+  });
+  assert.deepEqual(received, [["click", 120, 30], ["dblclick", 120, 30], ["contextmenu", 120, 30]]);
+  delete globalThis.MouseEvent;
+});
+
+test("trait de diffusion : le trait et son rond captent la souris (info-bulle plus facile à atteindre)", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const css = await readFile(new URL("../assets/css/styles.css", import.meta.url), "utf8");
+  assert.match(css, /\.stg-diffusion-line\s*\{[^}]*pointer-events:\s*stroke/);
+  assert.match(css, /\.stg-diffusion-dot\s*\{[^}]*pointer-events:\s*fill/);
+});
+
+// Le trait de diffusion réellement dessiné, et son rond.
+function drawnTick(context) {
+  const tick = contentGroup(context).children.find((node) => String(node.getAttribute("class")).startsWith("stg-diffusion"));
+  assert.ok(tick, "trait de diffusion dessiné");
+  const dot = tick.children.find((node) => node.getAttribute("class") === "stg-diffusion-dot");
+  assert.ok(dot, "rond dessiné");
+  return { tick, dot, x: Number(tick.children.find((node) => node.tagName === "line").getAttribute("x1")) };
+}
+
+test("rond du trait de diffusion : glisser, Ctrl + molette, clic, double clic et clic droit relayés comme le trait", () => {
+  const context = setup();
+  drawLines(context, [{ ...PLANS, doneDate: day(2026, 9, 15) }]);
+  const { tick, dot } = drawnTick(context);
+  assert.equal(tick.children.find((node) => node.tagName === "title").textContent, "Diffusé le 15/09/2026 · à l'heure");
+
+  // Glisser parti du rond : la période suit, comme depuis le fond du Gantt.
+  const down = dispatch(dot, "pointerdown", { button: 0, buttons: 1, pointerId: 5, clientX: 200 });
+  assert.equal(down.defaultPrevented, true);
+  assert.ok(context.scroller.classes.has("is-panning"));
+  dispatch(context.scroller, "pointermove", { pointerId: 5, buttons: 1, clientX: 100 });
+  assert.deepEqual(context.calls, [panWindow(WINDOW, -100, 400)]);
+  dispatch(context.scroller, "pointerup", { pointerId: 5, buttons: 0, clientX: 100 });
+  assert.equal(context.scroller.classes.has("is-panning"), false);
+
+  // Ctrl + molette sur le rond : zoom ; molette seule : défilement normal.
+  const before = context.currentWindow();
+  const wheel = dispatch(dot, "wheel", { deltaY: -100, deltaMode: 0, ctrlKey: true, clientX: 200 });
+  assert.equal(wheel.defaultPrevented, true);
+  assert.deepEqual(context.calls.at(-1), zoomWindow(before, 0.5, true));
+  assert.equal(dispatch(dot, "wheel", { deltaY: 100, deltaMode: 0, ctrlKey: false, clientX: 200 }).defaultPrevented, false);
+
+  // Clic, double clic, clic droit : rejoués sur la cellule de la ligne dessous.
+  globalThis.document.elementsFromPoint = () => [dot, tick, context.layer, context.rowRight, context.scroller];
+  globalThis.MouseEvent = class { constructor(type, init) { this.type = type; Object.assign(this, init); } };
+  const received = [];
+  ["click", "dblclick", "contextmenu"].forEach((type) => context.rowRight.addEventListener(type, (event) => received.push([type, event.button])));
+  context.rowRight.dispatchEvent = (copy) => { dispatch(context.rowRight, copy.type, copy); return true; };
+  [["click", 0], ["dblclick", 0], ["contextmenu", 2]].forEach(([type, button]) => {
+    const event = dispatch(dot, type, { button, clientX: 120, clientY: 13, stopPropagation() { this.stopped = true; } });
+    assert.equal(event.stopped, true, `${type} arrêté sur le rond`);
+  });
+  assert.deepEqual(received, [["click", 0], ["dblclick", 0], ["contextmenu", 2]]);
+  delete globalThis.MouseEvent;
+});
+
+// Diffusion en retard : le nom de la barre (ou la date du jalon) est dessiné après le trait et son
+// rond, au labelX (dateLabelX) de la géométrie.
+test("diffusion en retard : le nom de la barre et la date du jalon dessinés après le trait", () => {
+  const context = setup();
+  drawLines(context, [
+    { ...PLANS, end: day(2026, 9, 16), doneDate: day(2026, 9, 17) },
+    { ...START, link: null, doneDate: day(2026, 9, 19) },
+  ]);
+  const nodes = contentGroup(context).children;
+  const ticks = nodes.filter((node) => String(node.getAttribute("class")).startsWith("stg-diffusion"))
+    .map((group) => Number(group.children.find((node) => node.tagName === "line").getAttribute("x1")));
+  const label = nodes.find((node) => node.getAttribute("class") === "stg-label" && node.textContent === "Plans");
+  const date = nodes.find((node) => node.getAttribute("class") === "stg-date");
+  const close = (actual, expected, what) => assert.ok(Math.abs(actual - expected) <= 0.15, `${what} : ${actual} au lieu de ${expected}`);
+  // Trait du 17/09 à x = 200 (fin de la barre à 171,4) : nom à 200 + rond (3) + écart (10).
+  close(ticks[0], 200, "trait de la barre");
+  close(Number(label.getAttribute("x")), ticks[0] + 13, "nom de la barre");
+  // Trait du 19/09 à x = 314,3 (jalon du 18/09 à 257,1) : date à 314,3 + 13.
+  close(ticks[1], 314.3, "trait du jalon");
+  close(Number(date.getAttribute("x")), ticks[1] + 13, "date du jalon");
 });

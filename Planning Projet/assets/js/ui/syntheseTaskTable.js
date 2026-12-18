@@ -4,6 +4,7 @@
 // (tâches, nom des étages), le menu contextuel et les poignées de glisser, mais ne lit ni
 // n'écrit jamais Grist : il signale les intentions au contrôleur.
 import { floorKeyOf, formatDate, formatDuration, stepDurationText } from "../services/syntheseTaskModel.js";
+import { indiceStatus } from "../services/syntheseIndices.js";
 import { sameValue } from "../utils/sameValue.js";
 import { createTaskDrag } from "./syntheseTaskDrag.js";
 
@@ -47,6 +48,18 @@ const CODE_FIELDS = new Set(["id2", "indice"]);
 const SUMMARY_KINDS = new Set(["zone", "floor", "storey", "group"]);
 // Actions qui ouvrent une saisie.
 const EDIT_ACTIONS = new Set(["edit", "editFloor", "editStorey", "editGroup"]);
+// Dernière entrée de la liste des indices : « Autre… » ouvre le champ texte (valeur jamais écrite).
+const OTHER_INDICE_VALUE = "__autre__";
+// Touches qui, sur une liste fermée, en changent la valeur sans l'ouvrir (sous Windows) : flèches,
+// début / fin, pages. Les lettres et chiffres aussi (recherche dans la liste).
+const LIST_BROWSE_KEYS = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"]);
+
+// Vrai si la touche parcourt la liste fermée sans l'ouvrir. Alt+↓, F4 ou Espace l'ouvrent : le choix
+// qui suit est voulu.
+function browsesClosedList(event) {
+  if (event.altKey || event.ctrlKey || event.metaKey) return false;
+  return LIST_BROWSE_KEYS.has(event.key) || (event.key?.length === 1 && event.key !== " ");
+}
 
 // Un rafraîchissement arrivant pendant une saisie (écriture, relecture, signal d'un
 // autre widget) détruirait la cellule en cours : on garde le dernier état demandé et
@@ -420,6 +433,9 @@ export function placeOfDropSlot(lines, slot, { headHeight = 32, rowHeight = 26, 
 
 export function createSyntheseTaskTable(host, {
   onEdit,
+  // Liste de la cellule Indice d'une tâche : (taskId) => { choices: [{ value, label }], … } ou null
+  // (champ texte).
+  getIndiceChoices,
   onRenameFloor,
   onRenameGroup,
   onAddTask,
@@ -538,6 +554,8 @@ export function createSyntheseTaskTable(host, {
   let canEditLink = false;
   // Filtre de zone actif : l'étage ne peut ni gagner une zone ni être supprimé.
   let zoneFiltered = false;
+  // Date du jour, donnée par le contrôleur : sert au ton de la cellule Indice (diffusion en retard).
+  let today = null;
   let dropTargetKey = null;
   // Place visée par le glisser ({ taskId, side } ou { groupRowId, side }), montrée par le trait d'insertion.
   let dropSlot = null;
@@ -692,6 +710,14 @@ export function createSyntheseTaskTable(host, {
       if (field === "line") cell.setAttribute("role", "rowheader");
       if (field === "link") cell.setAttribute("role", "gridcell");
       if (field === "end" && line.endLimitNote) cell.title = line.endLimitNote;
+      // Tâche reliée à un document diffusé : coche en CSS, la saisie reste l'indice seul.
+      if (field === "indice" && line.kind === "task") {
+        if (line.done) cell.classList.add("is-done");
+        // Couleur et info-bulle selon la diffusion par rapport à la fin prévue.
+        const status = indiceStatus(line, today);
+        if (status.tone) cell.classList.add(`is-tone-${status.tone}`);
+        if (status.title) cell.title = status.title;
+      }
       if (isEditableCell(line, field, { editable, templateMode })) {
         cell.classList.add("is-editable");
         cell.tabIndex = 0;
@@ -717,6 +743,7 @@ export function createSyntheseTaskTable(host, {
     canOrder = Boolean(options?.canOrder);
     canEditLink = options?.canEditLink === true;
     zoneFiltered = options?.zoneFiltered === true;
+    today = options?.today instanceof Date ? options.today : null;
     // Tableau devenu non modifiable : un glisser en cours est abandonné, sans dépôt.
     if (!editable) taskDrag?.cancel();
     drawnAvailableWidth = root.clientWidth;
@@ -742,7 +769,8 @@ export function createSyntheseTaskTable(host, {
   // les éléments gardés ne bougent que si leur place change. Renvoie vrai si la liste des lignes a
   // changé (contenu, présence ou ordre).
   function drawRows(shown) {
-    const look = `${editable}|${canMoveCycles}`;
+    // Le jour courant en fait partie : passé minuit, les tons de l'Indice sont refaits.
+    const look = `${editable}|${canMoveCycles}|${today ? formatDate(today) : ""}`;
     const sameLook = look === drawnRowLook;
     const nextRows = new Map();
     let keptCount = 0;
@@ -858,7 +886,13 @@ export function createSyntheseTaskTable(host, {
     openEditor({ target: { kind: "group", groupRowId }, field: "name", cell, input: createInput("name", line) });
   }
 
-  function createInput(field, line) {
+  // Indice d'une tâche : une liste des choix du contrôleur (indices du plan et suite normale), puis
+  // « Autre… ». `list: false`, ou sans choix : le champ texte.
+  function createInput(field, line, { list = true } = {}) {
+    if (list && field === "indice" && line.kind === "task") {
+      const offer = getIndiceChoices?.(line.taskId);
+      if (offer?.choices?.length) return createIndiceList(line, offer.choices);
+    }
     const input = document.createElement("input");
     input.className = "stt-input";
     if (field === "name") {
@@ -884,6 +918,35 @@ export function createSyntheseTaskTable(host, {
     const labels = { floor: "Nom de l'étage", storey: "Nom de l'étage", group: "Nom du cycle" };
     input.setAttribute("aria-label", labels[line.kind] || COLUMNS.find((column) => column.field === field).label);
     return input;
+  }
+
+  // Liste native, ouverte sur l'indice actuel (toujours parmi les choix).
+  function createIndiceList(line, choices) {
+    const select = document.createElement("select");
+    select.className = "stt-input";
+    [...choices, { value: OTHER_INDICE_VALUE, label: "Autre…" }].forEach(({ value, label }) => {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label;
+      select.appendChild(option);
+    });
+    select.value = line.indice || "";
+    select.setAttribute("aria-label", "Indice");
+    return select;
+  }
+
+  // « Autre… » : la liste laisse place au champ texte de l'indice, sur l'indice actuel ; même validation.
+  function switchToIndiceText() {
+    const current = editor;
+    if (!current || current.finalized || current.input.tagName !== "SELECT") return;
+    const line = lines.find((candidate) => candidate.kind === "task" && candidate.taskId === current.target.taskId)
+      || { kind: "task" };
+    const input = createInput("indice", { ...line, indice: current.initialValue }, { list: false });
+    current.input = input;
+    current.cell.replaceChildren(input);
+    bindEditorInput(input, current.field);
+    input.focus();
+    input.select();
   }
 
   // ↑ / ↓ ou ▲▼ dans la saisie de la Durée : ±1 jour ; la valeur reste sélectionnée pour
@@ -922,11 +985,31 @@ export function createSyntheseTaskTable(host, {
     cell.replaceChildren(input);
     if (field === "duration") cell.appendChild(createDurationSpin());
     cell.classList.add("is-editing");
+    bindEditorInput(input, field);
 
+    cell.scrollIntoView?.({ block: "nearest" });
+    input.focus();
+    if (input.tagName !== "SELECT" && (field === "name" || field === "duration" || CODE_FIELDS.has(field))) {
+      try {
+        input.select();
+      } catch (_error) {
+        // Certains types de champ ne permettent pas la sélection.
+      }
+    }
+  }
+
+  // Clavier et perte du focus d'un champ de saisie (ou de la liste des indices) : Entrée valide, Échap
+  // annule, Tab / Maj+Tab valident et passent au champ voisin. Liste : une valeur choisie à la souris (ou
+  // dans la liste ouverte) valide aussitôt ; parcourue au clavier sur la liste fermée, elle attend Entrée,
+  // Tab ou la sortie ; « Autre… » ouvre le champ texte.
+  function bindEditorInput(input, field) {
+    const isList = input.tagName === "SELECT";
+    let browsing = false;
     input.addEventListener("keydown", (event) => {
       if (event.key === "Enter") {
         event.preventDefault();
-        void finishEditing({ commit: true, refocus: true });
+        if (isList && input.value === OTHER_INDICE_VALUE) switchToIndiceText();
+        else void finishEditing({ commit: true, refocus: true });
       } else if (event.key === "Escape") {
         event.preventDefault();
         void finishEditing({ commit: false, refocus: true });
@@ -936,28 +1019,34 @@ export function createSyntheseTaskTable(host, {
       } else if (field === "duration" && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
         event.preventDefault();
         stepDuration(event.key === "ArrowUp" ? 1 : -1);
+      } else if (isList) {
+        browsing = browsesClosedList(event);
       }
     });
+    if (isList) {
+      input.addEventListener("pointerdown", () => {
+        browsing = false;
+      });
+      input.addEventListener("change", () => {
+        if (browsing || editor?.input !== input) return;
+        if (input.value === OTHER_INDICE_VALUE) switchToIndiceText();
+        else void finishEditing({ commit: true, refocus: true });
+      });
+    }
     input.addEventListener("blur", () => {
+      // La liste remplacée par le champ texte (« Autre… ») ne ferme pas la saisie.
+      if (editor && editor.input !== input) return;
       void finishEditing({ commit: true });
     });
-
-    cell.scrollIntoView?.({ block: "nearest" });
-    input.focus();
-    if (field === "name" || field === "duration" || CODE_FIELDS.has(field)) {
-      try {
-        input.select();
-      } catch (_error) {
-        // Certains types de champ ne permettent pas la sélection.
-      }
-    }
   }
 
   async function finishEditing({ commit, move = 0, refocus = false }) {
     const current = editor;
     if (!current || current.finalized) return;
     current.finalized = true;
-    const value = current.input.value;
+    // « Autre… » resté choisi dans la liste, sans ouvrir le champ texte : rien de saisi.
+    const { input } = current;
+    const value = input.tagName === "SELECT" && input.value === OTHER_INDICE_VALUE ? current.initialValue : input.value;
     const { target } = current;
     // Le contrôleur affiche la saisie et l'enregistre en arrière-plan : on enchaîne tout de
     // suite, sans bloquer le clavier.

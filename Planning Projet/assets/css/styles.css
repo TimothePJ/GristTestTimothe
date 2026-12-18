@@ -3456,6 +3456,28 @@ body.is-synthese-space #durationDefaultsToggle {
   overflow: hidden;
 }
 
+/* Indice d'une tâche reliée à un document diffusé : coche, couleur du « réalisé » de la frise Structure.
+   Écart en marge : dans une cellule flex, l'espace de tête d'un content: " ✓" disparaît (« A✓ »). */
+.stt-cell--indice.is-done::after {
+  content: "✓";
+  margin-left: .3em;
+  color: #15803d;
+}
+
+/* Couleur du texte de l'Indice selon la diffusion : à l'heure (vert), diffusée en retard (orange),
+   pas diffusée alors que la fin est passée (rouge). */
+.stt-cell--indice.is-tone-on-time {
+  color: #2e7d32;
+}
+
+.stt-cell--indice.is-tone-late-done {
+  color: #b45309;
+}
+
+.stt-cell--indice.is-tone-overdue {
+  color: #c00000;
+}
+
 /* Numéro de ligne, comme MS Project : centré, gris, plus petit. */
 .stt-cell--line {
   justify-content: center;
@@ -4075,6 +4097,32 @@ html.is-stt-dragging * {
   stroke: #c00000;
   stroke-width: 1.5;
   stroke-dasharray: 3 2;
+}
+
+/* Trait de diffusion : plein (la limite de fin est pointillée), vert à l'heure, rouge en retard. */
+/* La couche laisse passer la souris ; le trait et son rond la captent, pour afficher son info-bulle
+   (le rond agrandit la cible) ; les gestes partis d'eux sont renvoyés au Gantt. */
+.stg-diffusion-line {
+  stroke: currentColor;
+  stroke-width: 2;
+  pointer-events: stroke;
+}
+
+.stg-diffusion-dot {
+  fill: currentColor;
+  pointer-events: fill;
+}
+
+.stg-diffusion.is-on-time {
+  color: #2e7d32;
+}
+
+.stg-diffusion.is-late {
+  color: #b45309;
+}
+
+.stg-diffusion.is-neutral {
+  color: #8a8a8a;
 }
 
 .stg-task.is-over-limit {

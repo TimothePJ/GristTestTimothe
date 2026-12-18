@@ -7,11 +7,19 @@ import {
 } from "./gristService.js";
 import {
   buildPlanningListePlanSyncUpdates,
+  filterRowsOfProject,
   buildPlanningRealiseUpdates,
   buildPlanningRetardUpdates,
 } from "./planningService.js";
+import "../../../../shared/document-codification-core.js";
+import "../../../../shared/synthese-task-link-core.js";
 import { isSyntheseTypeDoc } from "./syntheseTasks.js";
 import { isSyntheseRow } from "./syntheseTaskModel.js";
+
+const syntheseTaskLink = globalThis.GristSyntheseTaskLink;
+if (!syntheseTaskLink) {
+  throw new Error("Noyau de lien tâches Synthèse indisponible.");
+}
 
 const PLANNING_SYNC_LOCK_NAME = "planning-projet-derived-sync";
 const PLANNING_SYNC_LOCK_STORAGE_KEY = "planning-projet.derived-sync-lock";
@@ -152,6 +160,19 @@ async function withPlanningSyncLock(task, { blocking = false } = {}) {
   }
 }
 
+// Tâches Synthèse reliées à un document (N° + indice) : réalisées quand ce document est diffusé.
+function buildLinkedTaskUpdates(linkedTaskRows, listePlanRows, selectedProject, projectConfigs) {
+  const documentRows = filterRowsOfProject(listePlanRows, selectedProject, projectConfigs);
+  const updates = [];
+  linkedTaskRows.forEach((row) => {
+    const change = syntheseTaskLink.computeLinkedTaskUpdate(row, documentRows);
+    if (change) {
+      updates.push({ id: Number(row.id), realise: change.Realise, dateRealise: change.Date_Realise });
+    }
+  });
+  return updates;
+}
+
 async function runPlanningDerivedSync({
   planningRows,
   selectedProject,
@@ -159,15 +180,30 @@ async function runPlanningDerivedSync({
   realisationTargetLookup,
 }) {
   const projectRows = getProjectPlanningRows(planningRows, selectedProject);
-  if (!projectRows.length) {
+  const linkedTaskRows = filterRowsOfProject(planningRows, selectedProject, projectAvancementConfigs)
+    .filter((row) => syntheseTaskLink.isSyntheseTaskRow(row));
+  if (!projectRows.length && !linkedTaskRows.length) {
     return { updatedCount: 0 };
+  }
+
+  const listePlanResult = await fetchListePlanRows();
+  // Sans liste de plans lisible, « aucune diffusion » serait faux : on ne touche pas aux tâches.
+  const linkedTaskUpdates = listePlanResult?.tableName
+    ? buildLinkedTaskUpdates(linkedTaskRows, listePlanResult.rows, selectedProject, projectAvancementConfigs)
+    : [];
+  if (!projectRows.length) {
+    if (!linkedTaskUpdates.length) return { updatedCount: 0 };
+    const syncResult = await syncPlanningDerivedValues({
+      planningRows: linkedTaskRows,
+      updates: linkedTaskUpdates,
+    });
+    return { ...syncResult, coffrageUpdatedCount: 0 };
   }
 
   const coffrageResult = buildCoffrageDiffCoffrageUpdates(projectRows, selectedProject);
   let workingRows = coffrageResult.rows;
-  const allUpdates = [...coffrageResult.updates];
+  const allUpdates = [...coffrageResult.updates, ...linkedTaskUpdates];
 
-  const listePlanResult = await fetchListePlanRows();
   if (listePlanResult?.tableName) {
     const listePlanUpdates = buildPlanningListePlanSyncUpdates(
       workingRows,
@@ -191,7 +227,7 @@ async function runPlanningDerivedSync({
   allUpdates.push(...retardUpdates);
 
   const syncResult = await syncPlanningDerivedValues({
-    planningRows: projectRows,
+    planningRows: [...projectRows, ...linkedTaskRows],
     updates: allUpdates,
   });
   return {

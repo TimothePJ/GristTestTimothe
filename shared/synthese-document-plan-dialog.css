@@ -1,0 +1,1201 @@
+/* Fenêtre « Ajouter des documents » de la Synthèse (shared/synthese-document-plan-dialog.js et
+   ses vues « Documents », shared/synthese-document-plan-documents.js, et « Réglages »,
+   shared/synthese-document-plan-settings.js).
+   Couleurs et boutons repris des fenêtres « Ajouter documents » (.lp-* de ListeDePlan/style.css).
+   Les widgets stylent tous les dialog, input, select, button, label et table, Reference2 en
+   !important : d'où les !important ci-dessous, sous dialog.sdp-dialog. */
+
+dialog.sdp-dialog {
+  width: min(1280px, calc(100vw - 24px)) !important;
+  max-width: none !important;
+  height: calc(100vh - 24px);
+  max-height: calc(100vh - 24px) !important;
+  padding: 0 !important;
+  box-sizing: border-box;
+  overflow: hidden;
+  background-color: #ffffff !important;
+  color: #004990 !important;
+  border: 1px solid #ed1b2d !important;
+  border-radius: 6px !important;
+  box-shadow: 0 5px 15px rgba(0, 0, 0, 0.3);
+  font-size: 13px;
+}
+
+dialog.sdp-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.4);
+}
+
+.sdp-dialog .sdp-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+/* Les widgets donnent un display aux boutons, labels… : hidden doit toujours cacher. */
+.sdp-dialog [hidden] {
+  display: none !important;
+}
+
+/* En-tête : titre, onglets, ✕ */
+.sdp-dialog .sdp-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 8px 10px 8px 18px;
+  background-color: #004990;
+  color: #ffffff;
+}
+
+dialog.sdp-dialog .sdp-header h3 {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0 !important;
+  overflow: hidden;
+  color: #ffffff !important;
+  font-size: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sdp-dialog .sdp-tabs {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+}
+
+.sdp-dialog .sdp-tab {
+  padding: 4px 16px;
+  border-radius: 999px;
+  color: #ffffff;
+  cursor: pointer;
+  font-weight: 700;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.sdp-dialog .sdp-tab:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.sdp-dialog .sdp-tab.sdp-tab-active {
+  background: #ffffff;
+  color: #004990;
+}
+
+/* « Réglages • » : réglage modifié, non enregistré. */
+.sdp-dialog .sdp-tab-dot {
+  font-weight: 900;
+}
+
+/* Anneau de focus : le bleu de la fenêtre partout (jamais de rouge), plus clair sur l'en-tête bleu. */
+dialog.sdp-dialog :focus-visible {
+  outline: 2px solid #004990;
+  outline-offset: 2px;
+}
+
+dialog.sdp-dialog .sdp-header :focus-visible {
+  outline-color: #9fc3e4;
+}
+
+dialog.sdp-dialog .sdp-header button.sdp-btn-close {
+  flex: 0 0 auto;
+  padding: 2px 10px !important;
+  background-color: transparent !important;
+  color: #ffffff !important;
+  font-size: 18px;
+  line-height: 1.2;
+}
+
+dialog.sdp-dialog .sdp-header button.sdp-btn-close:hover {
+  background-color: rgba(255, 255, 255, 0.18) !important;
+  opacity: 1;
+}
+
+.sdp-dialog .sdp-banner {
+  flex: 0 0 auto;
+  padding: 8px 18px;
+  background-color: #ed1b2d;
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.sdp-dialog .sdp-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 18px;
+}
+
+.sdp-dialog .sdp-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sdp-dialog .sdp-section {
+  padding: 10px 12px;
+  background: #f8fbff;
+  border: 1px solid #004990;
+  border-radius: 8px;
+}
+
+.sdp-dialog .sdp-section-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+dialog.sdp-dialog .sdp-section-header h4 {
+  margin: 0 !important;
+  color: #004990;
+  font-size: 14px;
+}
+
+.sdp-dialog .sdp-summary {
+  color: #004990;
+  font-weight: 700;
+}
+
+.sdp-dialog .sdp-row-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+}
+
+.sdp-dialog .sdp-empty {
+  color: #5f6b7a;
+  font-style: italic;
+}
+
+/* Champs : on neutralise les règles globales des widgets. */
+dialog.sdp-dialog input[type="text"],
+dialog.sdp-dialog input[type="number"],
+dialog.sdp-dialog select {
+  width: auto !important;
+  height: auto !important;
+  min-height: 0 !important;
+  margin: 0 !important;
+  padding: 2px 6px !important;
+  box-sizing: border-box;
+  background-color: #ffffff !important;
+  color: #004990 !important;
+  border: 1px solid #004990 !important;
+  border-radius: 4px !important;
+  box-shadow: none;
+  font: inherit;
+  font-size: 13px;
+}
+
+dialog.sdp-dialog select {
+  padding: 1px 2px !important;
+}
+
+dialog.sdp-dialog input[type="checkbox"] {
+  width: auto !important;
+  margin: 0 4px 0 0 !important;
+  padding: 0 !important;
+  accent-color: #004990;
+}
+
+dialog.sdp-dialog .sdp-invalid {
+  border-color: #ed1b2d !important;
+  box-shadow: 0 0 0 1px #ed1b2d;
+}
+
+/* input.x : plus précis que input[type] ci-dessus. */
+dialog.sdp-dialog input.sdp-num {
+  width: 72px !important;
+}
+
+dialog.sdp-dialog label.sdp-check,
+dialog.sdp-dialog label.sdp-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  color: #004990;
+  font-weight: normal;
+  line-height: normal;
+  white-space: nowrap;
+}
+
+/* Boutons */
+dialog.sdp-dialog button.sdp-btn {
+  padding: 8px 15px !important;
+  border: none !important;
+  border-radius: 4px !important;
+  color: #ffffff !important;
+  box-shadow: none !important;
+  transform: none !important;
+  cursor: pointer;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+dialog.sdp-dialog button.sdp-btn-save {
+  background-color: #004990 !important;
+}
+
+dialog.sdp-dialog button.sdp-btn-create,
+dialog.sdp-dialog button.sdp-btn-confirm {
+  background-color: #4CAF50 !important;
+}
+
+dialog.sdp-dialog button.sdp-btn-close,
+dialog.sdp-dialog button.sdp-btn-cancel {
+  background-color: #666 !important;
+}
+
+dialog.sdp-dialog button.sdp-btn:hover {
+  opacity: 0.9;
+}
+
+dialog.sdp-dialog button.sdp-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+dialog.sdp-dialog button.sdp-mini {
+  padding: 0 3px !important;
+  min-height: 0;
+  border: none !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  color: #004990 !important;
+  box-shadow: none !important;
+  transform: none !important;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+dialog.sdp-dialog button.sdp-mini:hover {
+  background-color: #e8f4fc !important;
+  color: #002f5f !important;
+}
+
+dialog.sdp-dialog button.sdp-mini:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+/* « + étage » : pastille discrète (bord pointillé, fond transparent) dans le bleu de la fenêtre. */
+dialog.sdp-dialog .sdp-floor-list > button.sdp-floor-add-btn {
+  padding: 1px 10px !important;
+  border: 1px dashed #004990 !important;
+  border-radius: 999px !important;
+  background-color: transparent !important;
+  color: #004990 !important;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+dialog.sdp-dialog .sdp-floor-list > button.sdp-floor-add-btn:hover {
+  background-color: #e8f4fc !important;
+  color: #004990 !important;
+}
+
+/* Onglet « Réglages » (shared/synthese-document-plan-settings.js) : trois cartes. */
+.sdp-dialog .sdp-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+dialog.sdp-dialog .sdp-hint {
+  margin: 0;
+  color: #5f6b7a;
+  font-style: italic;
+  font-weight: normal;
+}
+
+/* Carte « Nom des documents » : éléments glissables, séparateur, « si vide », exemple en grand. */
+.sdp-dialog .sdp-segments {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.sdp-dialog .sdp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 8px;
+  background: #e8f4fc;
+  border: 1px solid #004990;
+  border-radius: 16px;
+  color: #004990;
+}
+
+.sdp-dialog .sdp-chip-label {
+  padding: 0 4px;
+  font-weight: 600;
+  font-style: italic;
+}
+
+dialog.sdp-dialog .sdp-chip-input {
+  font-weight: 600;
+}
+
+.sdp-dialog .sdp-grip {
+  padding: 0 2px;
+  color: #5f6b7a;
+  cursor: grab;
+  letter-spacing: -2px;
+  user-select: none;
+}
+
+dialog.sdp-dialog select.sdp-add-segment {
+  padding: 3px 6px !important;
+  border-style: dashed !important;
+  border-radius: 16px !important;
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.sdp-dialog .sdp-name-example {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.sdp-dialog .sdp-example-label {
+  color: #5f6b7a;
+  font-weight: 700;
+}
+
+.sdp-dialog .sdp-example-value {
+  padding: 4px 12px;
+  background: #ffffff;
+  border: 1px solid #c9d8e8;
+  border-radius: 4px;
+  color: #004990;
+  font-family: monospace;
+  font-size: 18px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+/* Carte « Zones et niveaux » : nom → code, ordre ↑↓. */
+.sdp-dialog .sdp-order-hint {
+  margin-bottom: 8px;
+}
+
+.sdp-dialog .sdp-maps {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.sdp-dialog .sdp-map-title {
+  margin: 0 0 4px;
+  color: #5f6b7a;
+  font-weight: 700;
+}
+
+.sdp-dialog .sdp-map-list {
+  margin: 0;
+  padding: 2px;
+  list-style: none;
+  max-height: 214px;
+  overflow: auto;
+  background: #ffffff;
+  border: 1px solid #c9d8e8;
+  border-radius: 4px;
+}
+
+.sdp-dialog .sdp-map-item {
+  display: grid;
+  grid-template-columns: minmax(0, 240px) auto auto auto auto;
+  justify-content: start;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 6px;
+}
+
+.sdp-dialog .sdp-map-levels .sdp-map-item {
+  grid-template-columns: minmax(0, 120px) auto auto auto auto;
+}
+
+dialog.sdp-dialog .sdp-map-item button.sdp-mini {
+  font-size: 14px;
+}
+
+.sdp-dialog .sdp-map-item:nth-child(odd) { background-color: #ffffff; }
+.sdp-dialog .sdp-map-item:nth-child(even) { background-color: #f2f8fc; }
+
+.sdp-dialog .sdp-map-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sdp-dialog .sdp-arrow {
+  color: #5f6b7a;
+}
+
+/* « + Ajouter une zone » / « + Ajouter un étage » : liens d'action sous les listes ; grisés avec leur
+   raison en info-bulle ; leur saisie s'ouvre à leur place. */
+.sdp-dialog .sdp-map-add {
+  margin-top: 6px;
+}
+
+/* .sdp-link.sdp-map-command : plus précis que .sdp-link, défini plus bas. */
+.sdp-dialog .sdp-link.sdp-map-command {
+  display: inline-block;
+  padding: 2px 10px;
+  border-style: dashed;
+  font-weight: 600;
+}
+
+.sdp-dialog .sdp-link[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.sdp-dialog .sdp-link[aria-disabled="true"]:hover {
+  background: #ffffff;
+}
+
+.sdp-dialog .sdp-map-note {
+  margin: 8px 0 0;
+  color: #ed1b2d;
+  font-weight: 700;
+}
+
+.sdp-dialog .sdp-map-form {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 8px;
+  background: #ffffff;
+  border: 1px solid #c9d8e8;
+  border-radius: 4px;
+}
+
+.sdp-dialog .sdp-map-form.sdp-zone-form {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+/* Libellés du formulaire : les widgets stylent tous les label (marges, taille). */
+dialog.sdp-dialog .sdp-storey-label {
+  display: block;
+  margin: 0;
+  padding: 0;
+  color: #5f6b7a;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: normal;
+}
+
+dialog.sdp-dialog input.sdp-storey-name,
+dialog.sdp-dialog input.sdp-storey-new-zone {
+  min-width: 200px;
+}
+
+.sdp-dialog .sdp-storey-zones {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  align-self: stretch;
+  max-height: 180px;
+  overflow: auto;
+  padding: 2px 6px;
+  border: 1px solid #c9d8e8;
+  border-radius: 4px;
+}
+
+dialog.sdp-dialog label.sdp-check.sdp-storey-zone {
+  cursor: pointer;
+}
+
+/* Zone qui a déjà l'étage : le gris de « Ajouter un étage… » du Planning Projet. */
+dialog.sdp-dialog label.sdp-check.sdp-storey-zone-taken {
+  color: #9ca3af;
+  cursor: not-allowed;
+}
+
+.sdp-dialog .sdp-storey-zone-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sdp-dialog .sdp-storey-note {
+  color: #5f6b7a;
+  font-size: 12px;
+  font-style: italic;
+}
+
+.sdp-dialog .sdp-storey-note-new {
+  color: #4CAF50;
+  font-weight: 700;
+}
+
+.sdp-dialog .sdp-storey-new {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+dialog.sdp-dialog .sdp-storey-message {
+  margin: 0;
+  color: #5f6b7a;
+  font-style: italic;
+}
+
+dialog.sdp-dialog .sdp-storey-message-error {
+  color: #ed1b2d;
+  font-style: normal;
+  font-weight: 700;
+}
+
+dialog.sdp-dialog .sdp-storey-message-info {
+  color: #004990;
+  font-style: normal;
+}
+
+.sdp-dialog .sdp-form-actions {
+  display: flex;
+  gap: 6px;
+  align-self: stretch;
+  justify-content: flex-end;
+}
+
+/* Boutons des saisies : plus petits que ceux du pied, mêmes couleurs (vert : écrit, gris : annule). */
+dialog.sdp-dialog button.sdp-form-btn {
+  padding: 3px 10px !important;
+  border: none !important;
+  border-radius: 4px !important;
+  background-color: #004990 !important;
+  color: #ffffff !important;
+  box-shadow: none !important;
+  transform: none !important;
+  cursor: pointer;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+dialog.sdp-dialog button.sdp-form-btn-create {
+  background-color: #4CAF50 !important;
+}
+
+dialog.sdp-dialog button.sdp-form-btn-cancel {
+  background-color: #666 !important;
+}
+
+dialog.sdp-dialog button.sdp-form-btn:hover {
+  opacity: 0.9;
+}
+
+dialog.sdp-dialog button.sdp-form-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Carte « Types de document » : une carte par type, en sections Numérotation / Planning / Données d'entrée. */
+.sdp-dialog .sdp-types {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sdp-dialog .sdp-type {
+  background: #ffffff;
+  border: 1px solid #c9d8e8;
+  border-radius: 6px;
+}
+
+.sdp-dialog .sdp-type-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 18px;
+  padding: 6px 10px;
+  background: #f2f8fc;
+  border-bottom: 1px solid #c9d8e8;
+  border-radius: 6px 6px 0 0;
+}
+
+.sdp-dialog .sdp-type-name {
+  min-width: 220px;
+  color: #004990;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+dialog.sdp-dialog label.sdp-type-default-label {
+  margin-left: auto;
+  font-weight: 700;
+}
+
+.sdp-dialog .sdp-type-off {
+  border-style: dashed;
+}
+
+.sdp-dialog .sdp-type-off .sdp-type-head {
+  background: #f6f7f8;
+}
+
+.sdp-dialog .sdp-type-off .sdp-type-name,
+dialog.sdp-dialog .sdp-type-off label.sdp-type-default-label {
+  color: #5f6b7a;
+}
+
+.sdp-dialog .sdp-type-section {
+  display: grid;
+  grid-template-columns: 130px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  padding: 6px 10px;
+  border-top: 1px solid #eef2f6;
+}
+
+.sdp-dialog .sdp-type-head + .sdp-type-section {
+  border-top: none;
+}
+
+.sdp-dialog .sdp-type-section-title {
+  padding-top: 3px;
+  color: #5f6b7a;
+  font-weight: 700;
+}
+
+.sdp-dialog .sdp-type-section-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.sdp-dialog .sdp-type-example {
+  color: #004990;
+  font-family: monospace;
+  font-weight: 700;
+}
+
+.sdp-dialog .sdp-example-prefix {
+  color: #5f6b7a;
+  font-family: inherit;
+  font-weight: 600;
+}
+
+.sdp-dialog .sdp-example-sep {
+  margin: 0 6px;
+  color: #9fc3e4;
+}
+
+dialog.sdp-dialog select.sdp-task-pattern {
+  max-width: 340px;
+}
+
+.sdp-dialog .sdp-emitters summary {
+  overflow: hidden;
+  color: #004990;
+  cursor: pointer;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sdp-dialog .sdp-emitter-count {
+  font-weight: 700;
+}
+
+.sdp-dialog .sdp-emitter-names {
+  color: #5f6b7a;
+}
+
+.sdp-dialog .sdp-emitter-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  margin-top: 4px;
+  padding: 5px;
+  max-height: 140px;
+  overflow: auto;
+  background: #ffffff;
+  border: 1px solid #c9d8e8;
+  border-radius: 4px;
+}
+
+/* « + Ajouter une donnée d'entrée » : décollé de la liste ; sa saisie (champ puis « Ajouter ») sur une
+   ligne, comme celle de la zone. */
+.sdp-dialog .sdp-emitter-add {
+  margin-top: 6px;
+}
+
+.sdp-dialog .sdp-map-form.sdp-emitter-form {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+/* Onglet « Documents » : types et étages */
+.sdp-dialog .sdp-docs {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sdp-dialog .sdp-docs-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  background: #f8fbff;
+  border: 1px solid #004990;
+  border-radius: 8px;
+}
+
+.sdp-dialog .sdp-docs-types {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.sdp-dialog .sdp-docs-label {
+  flex: 0 0 60px;
+  width: 60px;
+  color: #5f6b7a;
+  font-weight: 700;
+}
+
+/* Pastilles à cocher (types, étages) : bleues quand cochées, grises sinon. */
+dialog.sdp-dialog label.sdp-pill,
+.sdp-dialog span.sdp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  padding: 1px 9px 1px 5px;
+  background: #ffffff;
+  border: 1px solid #b8c9dc;
+  border-radius: 999px;
+  color: #5f6b7a;
+  font-weight: 600;
+  line-height: 20px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+dialog.sdp-dialog label.sdp-pill.sdp-pill-on,
+.sdp-dialog span.sdp-pill.sdp-pill-on {
+  background: #e8f4fc;
+  border-color: #004990;
+  color: #004990;
+}
+
+.sdp-dialog .sdp-pill-code {
+  padding: 0 5px;
+  background: #b8c9dc;
+  border-radius: 3px;
+  color: #ffffff;
+  font-family: monospace;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 16px;
+}
+
+.sdp-dialog .sdp-pill-on .sdp-pill-code {
+  background: #004990;
+}
+
+.sdp-dialog .sdp-docs-floors {
+  display: flex;
+  flex-direction: column;
+}
+
+.sdp-dialog .sdp-floor-zone {
+  display: grid;
+  grid-template-columns: 60px minmax(120px, 230px) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  padding: 3px 0;
+  border-top: 1px solid #e3ebf3;
+}
+
+.sdp-dialog .sdp-floor-zone:first-child {
+  border-top: none;
+}
+
+.sdp-dialog .sdp-floor-zone-name {
+  overflow: hidden;
+  color: #004990;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+dialog.sdp-dialog label.sdp-floor-all {
+  color: #5f6b7a;
+}
+
+.sdp-dialog .sdp-floor-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+
+dialog.sdp-dialog .sdp-pill.sdp-floor label.sdp-check {
+  color: inherit;
+  cursor: pointer;
+}
+
+.sdp-dialog .sdp-floor-manual {
+  border-style: dashed !important;
+}
+
+.sdp-dialog .sdp-manual {
+  color: #ed1b2d;
+  font-weight: 700;
+}
+
+.sdp-dialog .sdp-floor-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Liens d'action (« Tout déplier », « Tout replier ») : pas des boutons (lecture seule de Données d'entrée). */
+.sdp-dialog .sdp-docs-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sdp-dialog .sdp-link {
+  padding: 3px 10px;
+  background: #ffffff;
+  border: 1px solid #004990;
+  border-radius: 4px;
+  color: #004990;
+  cursor: pointer;
+  font-weight: 700;
+  user-select: none;
+}
+
+.sdp-dialog .sdp-link:hover {
+  background: #e8f4fc;
+}
+
+/* Groupes par zone */
+.sdp-dialog .sdp-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sdp-dialog .sdp-group {
+  background: #ffffff;
+  border: 1px solid #c9d8e8;
+  border-radius: 6px;
+}
+
+.sdp-dialog .sdp-group.sdp-group-problem {
+  border-color: #ed1b2d;
+}
+
+.sdp-dialog .sdp-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: #f2f8fc;
+  border-radius: 6px;
+  color: #004990;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.sdp-dialog .sdp-group-head::-webkit-details-marker {
+  display: none;
+}
+
+.sdp-dialog .sdp-group-head::before {
+  content: "▸";
+  flex: 0 0 12px;
+  color: #004990;
+}
+
+.sdp-dialog .sdp-group[open] > .sdp-group-head {
+  border-bottom: 1px solid #c9d8e8;
+  border-radius: 6px 6px 0 0;
+}
+
+.sdp-dialog .sdp-group[open] > .sdp-group-head::before {
+  content: "▾";
+}
+
+.sdp-dialog .sdp-group-title {
+  font-weight: 700;
+}
+
+.sdp-dialog .sdp-group-counts {
+  color: #5f6b7a;
+}
+
+.sdp-dialog .sdp-group-problem .sdp-group-counts {
+  color: #ed1b2d;
+  font-weight: 600;
+}
+
+/* Lignes : mêmes largeurs de colonnes dans tous les groupes (table-layout fixe). */
+dialog.sdp-dialog table.sdp-rows {
+  width: 100% !important;
+  max-width: none !important;
+  margin: 0 !important;
+  border-collapse: collapse;
+  table-layout: fixed;
+  background: transparent !important;
+  font-size: 12.5px;
+}
+
+dialog.sdp-dialog table.sdp-rows td {
+  padding: 2px 6px !important;
+  overflow: hidden;
+  text-align: left;
+  vertical-align: middle;
+  border: none !important;
+  border-bottom: 1px solid #eef2f6 !important;
+  background: transparent;
+  color: #004990;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+dialog.sdp-dialog table.sdp-rows tr:last-child td {
+  border-bottom: none !important;
+}
+
+dialog.sdp-dialog table.sdp-rows tr:hover td {
+  background: #f8fbff;
+}
+
+dialog.sdp-dialog table.sdp-rows td.sdp-cell-check { width: 30px; }
+dialog.sdp-dialog table.sdp-rows td.sdp-cell-number { width: 96px; }
+dialog.sdp-dialog table.sdp-rows td.sdp-cell-type { width: 50px; font-family: monospace; font-weight: 700; }
+dialog.sdp-dialog table.sdp-rows td.sdp-cell-level { width: 64px; }
+dialog.sdp-dialog table.sdp-rows td.sdp-cell-data { width: 84px; color: #5f6b7a; }
+dialog.sdp-dialog table.sdp-rows td.sdp-cell-tasks { width: 260px; white-space: normal; }
+dialog.sdp-dialog table.sdp-rows td.sdp-cell-status { width: 150px; }
+
+/* N° et nom : aspect texte, champ au survol et au focus. input.x : plus précis que input[type]. */
+dialog.sdp-dialog input.sdp-field {
+  width: 100% !important;
+  padding: 1px 4px !important;
+  background-color: transparent !important;
+  border: 1px solid transparent !important;
+  color: #004990 !important;
+  font-family: monospace;
+  text-overflow: ellipsis;
+}
+
+dialog.sdp-dialog input.sdp-field:hover {
+  background-color: #ffffff !important;
+  border-color: #b8c9dc !important;
+}
+
+dialog.sdp-dialog input.sdp-field:focus {
+  background-color: #ffffff !important;
+  border-color: #004990 !important;
+  box-shadow: 0 0 0 2px rgba(0, 73, 144, 0.15);
+  outline: none;
+}
+
+dialog.sdp-dialog input.sdp-field.sdp-invalid {
+  background-color: #fff5f5 !important;
+  border-color: #ed1b2d !important;
+}
+
+.sdp-dialog .sdp-fixed {
+  padding: 0 5px;
+  font-family: monospace;
+}
+
+dialog.sdp-dialog tr.sdp-row-exists td {
+  background: #f6f7f8;
+  color: #5f6b7a;
+}
+
+dialog.sdp-dialog tr.sdp-row-off td {
+  opacity: 0.5;
+}
+
+dialog.sdp-dialog tr.sdp-row-off td:first-child {
+  opacity: 1;
+}
+
+dialog.sdp-dialog tr.sdp-row-blocking td:first-child {
+  box-shadow: inset 3px 0 0 #ed1b2d;
+}
+
+.sdp-dialog .sdp-none {
+  color: #8a94a0;
+}
+
+/* Pastilles d'indice « C2 A » : une liste native transparente est posée sur la pastille ; un clic
+   l'ouvre (sans showPicker, refusé dans l'iframe d'un widget). */
+dialog.sdp-dialog span.sdp-pill-task {
+  position: relative;
+  display: inline-block;
+  margin: 1px 4px 1px 0;
+  padding: 0 7px;
+  background-color: #e8f4fc;
+  border: 1px solid #9fc3e4;
+  border-radius: 999px;
+  color: #004990;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+dialog.sdp-dialog span.sdp-pill-task:hover {
+  background-color: #d4e9f7;
+  border-color: #004990;
+}
+
+/* Anneau au clavier seulement (pas après un clic) : la liste est transparente, la pastille le porte. */
+dialog.sdp-dialog span.sdp-pill-task:has(> select:focus-visible) {
+  outline: 2px solid #004990;
+  outline-offset: 1px;
+}
+
+dialog.sdp-dialog span.sdp-pill-task-none {
+  background-color: #f2f3f5;
+  border-color: #d0d5db;
+  color: #8a94a0;
+}
+
+dialog.sdp-dialog span.sdp-pill-task-none .sdp-pill-text {
+  text-decoration: line-through;
+}
+
+dialog.sdp-dialog span.sdp-pill-task-linked,
+dialog.sdp-dialog span.sdp-pill-task-linked:hover {
+  background-color: #f2f3f5;
+  border-style: dashed;
+  border-color: #b8c0c9;
+  color: #8a94a0;
+  cursor: not-allowed;
+  font-weight: 600;
+}
+
+dialog.sdp-dialog span.sdp-pill-task > select.sdp-indice {
+  position: absolute !important;
+  top: 0;
+  left: 0;
+  width: 100% !important;
+  height: 100% !important;
+  min-height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: none !important;
+  opacity: 0;
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+  font-size: 12px;
+}
+
+/* Statut en badge */
+.sdp-dialog .sdp-badge {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.sdp-dialog .sdp-badge-new {
+  background: #e6f4e7;
+  color: #2e7d32;
+}
+
+.sdp-dialog .sdp-badge-exists {
+  background: #eceff1;
+  color: #5f6b7a;
+}
+
+.sdp-dialog .sdp-badge-no-task {
+  background: #e8f4fc;
+  color: #004990;
+}
+
+.sdp-dialog .sdp-badge-number-taken,
+.sdp-dialog .sdp-badge-task-linked,
+.sdp-dialog .sdp-badge-missing {
+  background: #fdecee;
+  color: #ed1b2d;
+}
+
+/* Pied : message, résumé, bouton principal ou confirmation */
+.sdp-dialog .sdp-footer {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 18px;
+  background: #ffffff;
+  border-top: 1px solid #ddd;
+}
+
+.sdp-dialog .sdp-message {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.sdp-dialog .sdp-message-error {
+  color: #ed1b2d;
+  font-weight: 700;
+}
+
+.sdp-dialog .sdp-message-info {
+  color: #004990;
+}
+
+.sdp-dialog .sdp-message-dirty {
+  color: #004990;
+  font-weight: 700;
+}
+
+/* « Continuer vers Documents → » : lien d'action à la hauteur des boutons du pied. */
+.sdp-dialog .sdp-footer .sdp-continue {
+  padding: 7px 14px;
+  white-space: nowrap;
+}
+
+.sdp-dialog .sdp-footer .sdp-summary {
+  white-space: nowrap;
+}
+
+.sdp-dialog .sdp-confirm {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.sdp-dialog .sdp-confirm-text {
+  color: #004990;
+  font-weight: 700;
+}

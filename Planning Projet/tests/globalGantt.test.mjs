@@ -164,3 +164,47 @@ test("couleurs : barre et libellé lisent les couleurs de leurs classes ; croche
   assert.equal(/\.stg-task--|\.stg-marker/.test(css), false);
   assert.match(css, /\.stg-floor\.is-late\s*\{[^}]*stroke:\s*#c00000;/);
 });
+
+test("vue Global : une tâche Synthese diffusée donne un trait de diffusion", () => {
+  const shapes = buildGanttShapes([
+    { key: "task:1", kind: "task", taskId: 1, name: "Visa", start: day(15), end: day(16), isMilestone: false, link: null, doneDate: day(17) },
+  ], scale);
+  const diffusion = shapes.find((shape) => shape.type === "diffusion");
+  assert.deepEqual([diffusion.tone, diffusion.title], ["late", "Diffusé le 17/09/2026 · 1 j de retard"]);
+});
+
+// Chemin complet de la vue Global : la ligne Planning_Projet d'une tâche Synthese avec Date_Realise
+// → buildGlobalPlanning → buildGlobalRowModel → buildGanttShapes : un trait de diffusion.
+test("vue Global, de la ligne Grist au Gantt : Date_Realise d'une tâche Synthese → trait de diffusion", async () => {
+  // gristService (importé par le modèle de la vue Global) exige que `window` existe.
+  globalThis.window = globalThis.window || { location: { search: "" } };
+  const { buildGlobalPlanning, buildGlobalRowModel } = await import("../assets/js/services/globalPlanningModel.js");
+  const { TODAY, planRows, projectRows } = await import("./helpers/globalRows.mjs");
+  // « Visa MOE » (id 501, étage R+1) : prévue du 12 au 16/10/26, diffusée le lundi 19/10/26 (date
+  // Grist : secondes du minuit UTC).
+  const rows = projectRows().map((row) => (row.id === 501 ? { ...row, Realise: 100, Date_Realise: Date.UTC(2026, 9, 19) / 1000 } : row));
+  const planning = buildGlobalPlanning({ projectRows: rows, planRows: planRows(), today: TODAY });
+  const { lines } = buildGlobalRowModel(planning, { toggledKeys: new Set(["floor:zone2batb/rp1"]) });
+  const task = lines.find((line) => line.key === "task:501");
+  assert.ok(task, "la tâche est une ligne de la vue Global");
+  assert.equal(task.doneDate.getTime(), new Date(2026, 9, 19).getTime());
+
+  const october = createTimeScale({ start: new Date(2026, 9, 5), end: new Date(2026, 9, 26), width: 2100 });
+  const shapes = buildGanttShapes(lines, october);
+  const diffusion = shapes.find((shape) => shape.type === "diffusion");
+  assert.ok(diffusion, "trait de diffusion");
+  assert.deepEqual(
+    [diffusion.key, diffusion.row, diffusion.tone, diffusion.title],
+    ["task:501", lines.indexOf(task), "late", "Diffusé le 19/10/2026 · 3 j de retard"],
+  );
+  // En retard : le nom de la barre commence après le trait.
+  const bar = shapes.find((shape) => shape.type === "taskBar" && shape.key === "task:501");
+  assert.ok(bar.labelX > diffusion.x && diffusion.x > bar.x2);
+  // Sans Date_Realise : ni trait ni décalage.
+  const plain = buildGanttShapes(buildGlobalRowModel(
+    buildGlobalPlanning({ projectRows: projectRows(), planRows: planRows(), today: TODAY }),
+    { toggledKeys: new Set(["floor:zone2batb/rp1"]) },
+  ).lines, october);
+  assert.equal(plain.some((shape) => shape.type === "diffusion"), false);
+  assert.equal("labelX" in plain.find((shape) => shape.key === "task:501"), false);
+});

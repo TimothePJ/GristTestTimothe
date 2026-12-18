@@ -20,6 +20,9 @@ export const SEGMENT_INSET_PX = 4;
 // son libellé commence à LABEL_GAP_PX, si bien que le couloir reste libre.
 export const LINK_GAP_PX = 5;
 export const LABEL_GAP_PX = 10;
+// Rond en haut du trait de diffusion (partagé avec le dessin) : un nom placé après le trait
+// commence après ce rond.
+export const DIFFUSION_DOT_RADIUS_PX = 3;
 
 function toMs(value) {
   return value instanceof Date ? value.getTime() : Number(value);
@@ -115,6 +118,47 @@ function segmentsShape(line, row, scale, rowHeight) {
   };
 }
 
+// Écart en jours calendaires (heure locale) entre deux dates : différence des minuits locaux
+// lue en UTC, donc exacte les jours de changement d'heure.
+export function calendarDayDiff(a, b) {
+  const first = Date.UTC(a.getFullYear(), a.getMonth(), a.getDate());
+  const second = Date.UTC(b.getFullYear(), b.getMonth(), b.getDate());
+  return Math.round((first - second) / DAY_MS);
+}
+
+function formatFullDate(date) {
+  return `${pad(date.getDate())}/${pad(date.getMonth() + 1)}/${date.getFullYear()}`;
+}
+
+// Date prévue de diffusion d'une tâche : sa fin, ou son début pour un jalon ; null sans date.
+function plannedDiffusionDate(line) {
+  const planned = line.isMilestone ? line.start : line.end;
+  return planned instanceof Date ? planned : null;
+}
+
+// Texte du trait de diffusion : la date diffusée et l'écart avec la fin prévue.
+export function diffusionTitle(doneDate, end) {
+  const text = `Diffusé le ${formatFullDate(doneDate)}`;
+  if (!(end instanceof Date)) return text;
+  const gap = calendarDayDiff(doneDate, end);
+  if (gap === 0) return `${text} · à l'heure`;
+  return gap < 0 ? `${text} · ${-gap} j d'avance` : `${text} · ${gap} j de retard`;
+}
+
+// Abscisse du trait de diffusion d'une ligne (centre du jour diffusé), ou null : seules les
+// tâches dont l'indice a été diffusé (Date_Realise) en ont un.
+function diffusionX(line, scale) {
+  if (line?.kind !== "task" || !(line.doneDate instanceof Date)) return null;
+  return scale.dateToX(dayCenter(line.doneDate));
+}
+
+// Texte qui suit une forme (nom d'une barre, date d'un jalon) : un trait de diffusion tombé à
+// droite de `edgeX` (diffusion en retard) barrerait ce texte, qui commence alors après le trait
+// et son rond. Rend l'abscisse du texte lui-même (écart compris), ou null : texte à sa place.
+function textAfterDiffusion(tickX, edgeX) {
+  return tickX != null && tickX > edgeX ? tickX + DIFFUSION_DOT_RADIUS_PX + LABEL_GAP_PX : null;
+}
+
 // Bande de lignes `rows` ({ first, last }, bornes comprises) : sans bande, toutes les lignes.
 function rowFilter(rows) {
   if (!rows) return () => true;
@@ -159,27 +203,36 @@ export function buildGanttShapes(lines, scale, { rowHeight = ROW_HEIGHT_PX, rows
       return;
     }
     if (line.isMilestone) {
+      const x = milestoneX(line, scale);
+      // Date du jalon (à droite du losange) : après un trait de diffusion tombé à droite du losange.
+      const dateLabelX = textAfterDiffusion(diffusionX(line, scale), x + MILESTONE_HALF_PX);
       shapes.push({
         type: "milestone",
         row,
         key: line.key,
         y,
-        x: milestoneX(line, scale),
+        x,
         label: line.name,
         dateLabel: formatDayMonth(line.start),
+        ...(dateLabelX != null ? { dateLabelX } : {}),
         ...overLimitOf(line),
       });
       return;
     }
     const x1 = scale.dateToX(dayStart(line.start));
+    const x2 = Math.max(scale.dateToX(dayEnd(line.end)), x1 + MIN_BAR_WIDTH_PX);
+    // Nom de la barre : après un trait de diffusion tombé après la barre (`labelX`, abscisse du
+    // texte lui-même) ; sinon à LABEL_GAP_PX de sa fin, comme avant.
+    const labelX = textAfterDiffusion(diffusionX(line, scale), x2);
     shapes.push({
       type: "taskBar",
       row,
       key: line.key,
       y,
       x1,
-      x2: Math.max(scale.dateToX(dayEnd(line.end)), x1 + MIN_BAR_WIDTH_PX),
+      x2,
       label: line.name,
+      ...(labelX != null ? { labelX } : {}),
       ...overLimitOf(line),
     });
   });
@@ -195,6 +248,23 @@ export function buildGanttShapes(lines, scale, { rowHeight = ROW_HEIGHT_PX, rows
       y: row * rowHeight,
       x: scale.dateToX(dayEnd(line.endLimit)),
       overLimit: Boolean(line.isOverEndLimit),
+    });
+  });
+  // Diffusion : un trait par tâche dont l'indice du document lié a été diffusé (Date_Realise),
+  // au centre du jour diffusé, vert si c'est au plus tard le jour prévu, rouge ensuite, gris
+  // sans date prévue. Dessiné par-dessus les barres.
+  (lines || []).forEach((line, row) => {
+    const x = inRows(row) ? diffusionX(line, scale) : null;
+    if (x == null) return;
+    const planned = plannedDiffusionDate(line);
+    shapes.push({
+      type: "diffusion",
+      row,
+      key: line.key,
+      y: row * rowHeight,
+      x,
+      tone: !planned ? "neutral" : calendarDayDiff(line.doneDate, planned) > 0 ? "late" : "on-time",
+      title: diffusionTitle(line.doneDate, planned),
     });
   });
   return shapes;

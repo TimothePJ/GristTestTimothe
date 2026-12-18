@@ -1,0 +1,151 @@
+/* Bouton « Paramètre » et fenêtre « Paramètres » de la liste de plans (date-links-dialog.js) :
+   liens de dates entre types de document (Synthèse).
+   La fenêtre reprend l'habillage de « Ajouter des documents » (classes sdp-*,
+   ../shared/synthese-document-plan-dialog.css) ; ici seulement ce qui lui est propre, sous
+   dialog.ldl-dialog (les widgets stylent dialog, select, button… : d'où quelques !important). */
+
+/* « Paramètre » à droite d'« Ajouter documents », dans le même bloc de la barre (caché hors Synthèse). */
+.dropdown-container:has(> #btn-parametre:not([hidden])) {
+  flex-direction: row;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+#btn-parametre {
+  height: 38px;
+  padding: 0 16px;
+  background-color: #004990;
+  color: #fff;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font: inherit;
+  font-weight: bold;
+  white-space: nowrap;
+  transition: background-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
+}
+
+#btn-parametre:hover {
+  background-color: #ed1b2d;
+  box-shadow: 0 6px 16px rgba(237, 27, 45, 0.22);
+  transform: translateY(-1px);
+}
+
+#btn-parametre[hidden] {
+  display: none !important;
+}
+
+/* Message des liens vide : aucune place prise dans la barre (feuille chargée dans tous les services). */
+#dateLinksStatus:empty {
+  display: none;
+}
+
+/* Fenêtre : étroite, hauteur selon le contenu ; le corps défile si elle dépasse l'écran. */
+dialog.sdp-dialog.ldl-dialog {
+  width: min(560px, calc(100vw - 24px)) !important;
+  height: fit-content;
+}
+
+.ldl-dialog .sdp-shell {
+  height: auto;
+  max-height: calc(100vh - 26px);
+}
+
+.ldl-dialog .sdp-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* Lecture seule, cellule illisible, pas encore de codification. */
+.ldl-dialog .ldl-notice {
+  padding: 8px 12px;
+  background: #e8f4fc;
+  border-left: 4px solid #004990;
+  border-radius: 4px;
+  color: #004990;
+  font-weight: 700;
+}
+
+dialog.ldl-dialog .ldl-help {
+  margin: 0 0 10px !important;
+  color: #5f6b7a;
+}
+
+.ldl-dialog .ldl-links {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ldl-dialog .ldl-link-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+dialog.ldl-dialog select.ldl-type {
+  flex: 1 1 0;
+  min-width: 0;
+  width: auto !important;
+  padding: 3px 4px !important;
+}
+
+.ldl-dialog .ldl-arrow {
+  flex: 0 0 auto;
+  color: #004990;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+dialog.ldl-dialog button.sdp-mini.ldl-remove {
+  flex: 0 0 auto;
+  font-size: 14px;
+}
+
+.ldl-dialog .ldl-link-summary {
+  margin-top: 3px;
+  color: #004990;
+  font-size: 12px;
+}
+
+.ldl-dialog .ldl-link-summary:empty {
+  display: none;
+}
+
+dialog.ldl-dialog button.sdp-mini.ldl-add {
+  margin-top: 10px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+/* Rattrapage : case « Recopier les N dates manquantes », différences laissées telles quelles. */
+.ldl-dialog .ldl-alignment {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid #c9d8e8;
+  border-radius: 8px;
+}
+
+dialog.ldl-dialog label.ldl-copy {
+  font-weight: 700;
+}
+
+dialog.ldl-dialog .ldl-diff-title {
+  margin: 0 !important;
+  color: #004990;
+}
+
+dialog.ldl-dialog .ldl-diff-list {
+  margin: 4px 0 0 !important;
+  padding-left: 18px !important;
+  color: #004990;
+  font-size: 12px;
+}
+
+.ldl-dialog .ldl-diff-more {
+  list-style: none;
+  font-style: italic;
+}

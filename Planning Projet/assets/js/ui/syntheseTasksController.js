@@ -89,8 +89,19 @@ import {
   readFloorLinks,
 } from "../services/structureLinkModel.js";
 import { controlTaskChoices, planControlTask } from "../services/syntheseControlChoice.js";
+import { alignFollowingIndices, indiceChoices, previousIndice } from "../services/syntheseIndices.js";
 import { remember } from "../utils/remember.js";
 import { sameValue } from "../utils/sameValue.js";
+import "../../../../shared/document-codification-core.js";
+import "../../../../shared/synthese-task-link-core.js";
+
+// Règle « tâche réalisée » partagée avec la synchronisation du planning : une tâche reliée (N° +
+// indice) est réalisée à la première date de diffusion de cet indice dans la liste de plans.
+const taskLink = globalThis.GristSyntheseTaskLink || null;
+const codification = globalThis.GristDocumentCodification || null;
+
+// Liste de plans du projet : les indices proposés dans la cellule Indice, et leur date.
+const PLAN_LIST_TABLE = "ListePlan_NDC_COF";
 
 const SAVING_DELAY_MS = 1000;
 // Projet sans zone connue des autres services : toujours la même liste (voir remember).
@@ -152,6 +163,31 @@ function toText(value) {
 
 function toProjectKey(name) {
   return toText(name).replace(/\s+/g, " ").toLocaleLowerCase("fr");
+}
+
+// N° d'un plan, comparé sans casse ni espaces.
+function planNumberKey(value) {
+  return toText(value).toLocaleLowerCase("fr").replace(/\s+/g, "");
+}
+
+// Indices du plan `number` dans la liste de plans lue (service Synthèse, comme la règle « réalisée »),
+// avec leur date de diffusion (ISO, null sans date). Liste non lue : aucun.
+function planIndicesOf(number, documentRows) {
+  const key = planNumberKey(number);
+  if (!key || !Array.isArray(documentRows)) return [];
+  return documentRows
+    .filter((row) => planNumberKey(row?.NumeroDocument) === key)
+    .filter((row) => codification?.isCodificationService?.(row?.Service) ?? true)
+    .map((row) => ({ indice: toText(row?.Indice), date: taskLink?.toIsoDate?.(row?.DateDiffusion) || null }));
+}
+
+// Tâches d'un étage dans l'ordre d'affichage : celles des cycles et sous-cycles à leur place.
+function floorTasksInOrder(items, found = []) {
+  items.forEach((item) => {
+    if (item.kind === "task") found.push(item.task);
+    else if (item.kind === "group") floorTasksInOrder(item.group.items, found);
+  });
+  return found;
 }
 
 function describeWriteError(error) {
@@ -227,6 +263,11 @@ export function createSyntheseTasksController({
   let formworkStarts = [];
   let startsToken = 0;
   let startsDue = false;
+  // Lignes de la liste de plans du projet (ListePlan_NDC_COF), lues après chaque lecture des tâches :
+  // la liste de la cellule Indice s'ouvre sans attendre. null tant qu'elles ne sont pas lues, ou
+  // illisibles : la liste propose alors la suite normale des indices.
+  let planRows = null;
+  let planToken = 0;
   const collapsedZoneKeys = new Set();
   const collapsedFloorKeys = new Set();
   const collapsedGroupKeys = new Set();
@@ -261,6 +302,7 @@ export function createSyntheseTasksController({
 
   const table = createTable({
     onEdit: (taskId, field, rawValue) => handleEdit(taskId, field, rawValue),
+    getIndiceChoices: (taskId) => getIndiceChoices(taskId),
     onRenameFloor: (zoneKey, floorKey, rawValue) => handleRenameFloor(zoneKey, floorKey, rawValue),
     onRenameGroup: (groupRowId, rawValue) => handleRenameGroup(groupRowId, rawValue),
     onAddTask: (zoneKey, floorKey = "", groupRowId = null, afterTaskId = null) => (
@@ -439,6 +481,7 @@ export function createSyntheseTasksController({
       canEditLink: templateColumns === true,
       // Ligne étage : ni ajout de zone ni suppression dans des zones masquées.
       zoneFiltered: Boolean(zoneFilter),
+      today: now(),
     });
   }
 
@@ -483,6 +526,8 @@ export function createSyntheseTasksController({
       rows = [];
       formworkStarts = [];
       startsDue = true;
+      planRows = null;
+      planToken += 1;
       loaded = false;
       readError = false;
       render();
@@ -531,6 +576,36 @@ export function createSyntheseTasksController({
     readError = false;
     loaded = true;
     render();
+    void loadPlanRows();
+  }
+
+  // Liste de plans lue après les tâches, sans retarder leur affichage (cache partagé du contexte). Une
+  // réponse d'un autre projet ou dépassée est ignorée.
+  async function loadPlanRows() {
+    const token = ++planToken;
+    let next;
+    try {
+      next = await context.fetchContextRows(PLAN_LIST_TABLE);
+    } catch (error) {
+      if (token !== planToken) return;
+      console.error("Liste de plans illisible : la liste des indices propose la suite normale.", error);
+      planRows = null;
+      return;
+    }
+    if (token !== planToken || !active) return;
+    planRows = Array.isArray(next) ? next : [];
+  }
+
+  // Relue hors cache juste avant d'écrire un indice ; null si illisible (l'indice est alors écrit sans
+  // recalcul de l'état réalisé).
+  async function readFreshPlanRows() {
+    try {
+      const fresh = await context.fetchContextRows(PLAN_LIST_TABLE, { forceRefresh: true });
+      return Array.isArray(fresh) ? fresh : [];
+    } catch (error) {
+      console.error("Liste de plans illisible : indice écrit sans recalcul de l'état réalisé.", error);
+      return null;
+    }
   }
 
   function findSection(zoneKey) {
@@ -690,6 +765,10 @@ export function createSyntheseTasksController({
       render();
       return;
     }
+    if (field === "indice") {
+      handleIndiceEdit(task, result.task.indice);
+      return;
+    }
     // Une ancienne SIGNATURE renommée garde sa place en fin d'étage : sa Nature s'écrit avec le nom.
     const fields = field === "name" && templateColumns === true
       ? { ...result.fields, ...floorEndRenameFields(task) }
@@ -710,6 +789,93 @@ export function createSyntheseTasksController({
     }
     clearStatus();
     void submit(createOp({ changes, actions }), {
+      onFailure: (error, dropped) => fail("Modification de la tâche impossible :", error, dropped),
+    });
+  }
+
+  // Tâches du même plan (même N°) dans l'étage de `task`, dans sa zone, dans l'ordre d'affichage (cycles
+  // et sous-cycles compris). Sans N°, ou hors d'un étage : la tâche seule.
+  function samePlanTasks(task) {
+    const key = planNumberKey(task.id2);
+    const section = key && task.floorKey ? allSections().find((candidate) => candidate.zoneKey === task.zoneKey) : null;
+    const floor = section ? findFloor(section, task.floorKey) : null;
+    if (!floor) return [task];
+    return floorTasksInOrder(floor.items).filter((candidate) => planNumberKey(candidate.id2) === key);
+  }
+
+  // Liste de la cellule Indice d'une tâche : au-dessus de l'indice du cycle précédent du même plan, les
+  // indices du plan (avec leur date) et la suite normale (voir indiceChoices). null pour une tâche inconnue.
+  function getIndiceChoices(taskId) {
+    const task = findTask(taskId);
+    if (!task) return null;
+    const minimumExclusive = previousIndice(samePlanTasks(task), taskId);
+    return {
+      minimumExclusive,
+      choices: indiceChoices({ current: task.indice, minimumExclusive, planIndices: planIndicesOf(task.id2, planRows) }),
+    };
+  }
+
+  // Indice choisi (liste ou « Autre… », déjà validé par applyTaskEdit) : les cycles suivants du même plan
+  // dans l'étage sont relevés au besoin (voir alignFollowingIndices), et l'état réalisé de chaque tâche
+  // changée (Realise / Date_Realise) est recalculé sur la liste de plans relue juste avant l'écriture,
+  // pour que sa couleur soit juste aussitôt. Une seule écriture. En attendant Grist, l'affichage suit la
+  // liste lue avec les tâches.
+  function handleIndiceEdit(task, value) {
+    const plan = alignFollowingIndices(samePlanTasks(task), task.id, value);
+    if (!plan.ok) {
+      setStatus(plan.error, "error");
+      render();
+      return;
+    }
+    const shown = displayedRows();
+    const before = new Map([...plan.changes.keys()].map((rowId) => [
+      rowId,
+      shown.find((row) => Number(row?.[TASK_COLUMNS.id]) === rowId) || null,
+    ]));
+    // Champs écrits pour chaque tâche changée : son indice et, d'après `documentRows`, son état réalisé
+    // s'il change (aucun recalcul sans liste lisible).
+    const fieldsWith = (documentRows) => {
+      const fieldsById = new Map();
+      plan.changes.forEach((indice, rowId) => {
+        const fields = { [TASK_COLUMNS.indice]: indice };
+        const row = before.get(rowId);
+        const realise = documentRows && row && taskLink
+          ? taskLink.computeLinkedTaskUpdate({ ...row, ...fields }, documentRows)
+          : null;
+        fieldsById.set(rowId, realise ? { ...fields, ...realise } : fields);
+      });
+      return fieldsById;
+    };
+    const changes = fieldsWith(planRows);
+    const aligned = [...plan.changes].filter(([rowId]) => rowId !== task.id).map(([, indice]) => indice);
+    clearStatus();
+    const op = createOp({
+      changes,
+      perform: async () => {
+        // Sans N°, aucun document à relire.
+        const documentRows = planNumberKey(task.id2) ? await readFreshPlanRows() : null;
+        assertSameContext(op.context);
+        const written = fieldsWith(documentRows);
+        await write(buildUpdateActions(written));
+        return written;
+      },
+    });
+    void submit(op, {
+      onSuccess: (written) => {
+        // Ce qui a été écrit fait foi : un état réalisé affiché d'après la liste lue au chargement mais
+        // recalculé autrement (ou pas recalculé, liste illisible) reprend la valeur écrite, ou celle d'avant.
+        const settled = new Map();
+        written.forEach((fields, rowId) => {
+          if (!("Realise" in fields) && !("Realise" in changes.get(rowId))) return;
+          const source = "Realise" in fields ? fields : before.get(rowId) || {};
+          settled.set(rowId, { Realise: source.Realise ?? null, Date_Realise: source.Date_Realise ?? null });
+        });
+        if (settled.size) {
+          rows = withFields(rows, settled);
+          render();
+        }
+        if (aligned.length) info(`Indices des cycles suivants alignés (${aligned.join(", ")}).`);
+      },
       onFailure: (error, dropped) => fail("Modification de la tâche impossible :", error, dropped),
     });
   }

@@ -94,6 +94,6 @@ test("style : cellule cliquable, champ date lisible même dans une colonne étro
 });
 
 test("la page charge la nouvelle version du script et du style", () => {
-  assert.ok(html.includes("main.js?v=20261215-armatures4"));
-  assert.ok(html.includes("styles.css?v=20261215-armatures4"));
+  assert.ok(html.includes("main.js?v=20261218-indices1"));
+  assert.ok(html.includes("styles.css?v=20261218-indices1"));
 });

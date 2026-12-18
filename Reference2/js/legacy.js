@@ -1980,6 +1980,7 @@ function findPlanningIndex(planningTable, projectName, numeroDocStr, typeDocStr,
   const zones = planningTable?.Zone || [];
   const tasks = planningTable?.[taskCol] || [];
   const services = planningTable?.Service || [];
+  const etages = planningTable?.Etage || [];
   const p = _norm(projectName);
   const n = _norm(numeroDocStr);
   const t = _norm(typeDocStr);
@@ -1994,6 +1995,13 @@ function findPlanningIndex(planningTable, projectName, numeroDocStr, typeDocStr,
     if (_norm(types[i]) !== t) continue;
     if (normalizeServiceMatchKey(services[i]) !== serviceKey) continue;
     if (_norm(taskName) && _norm(tasks[i]) !== _norm(taskName)) continue;
+    // Une tâche Synthèse n'est pas un document : elle ne doit jamais être retrouvée ici.
+    if (typeof GristSyntheseTaskLink !== 'undefined' && GristSyntheseTaskLink.isSyntheseTaskRow({
+      Service: services[i],
+      Type_doc: types[i],
+      Taches: tasks[i],
+      Etage: etages[i]
+    })) continue;
 
     const currentZone = hasZoneColumn ? normalizeZoneMatchKey(zones[i]) : '';
     if (currentZone === z) return i;
@@ -5608,7 +5616,7 @@ document.getElementById('secondColumnListbox').addEventListener('change', functi
   if (isSpecialDocumentOptionValue(selectedValue)) {
     this.value = lastValidDocument || '';
     selectedSecondValue = lastValidDocument || '';
-    openUnifiedAddDocumentsDialog();
+    openAddDocumentsForService();
     return;
   }
   // Enregistrez la sélection valide si elle n'est pas vide
@@ -7937,6 +7945,16 @@ function enforceDocPlaceholderText() {
   if (firstOption && firstOption.value === '') {
     firstOption.text = DOC_SELECT_PLACEHOLDER_TEXT;
   }
+}
+
+// « Ajouter documents » : en Synthèse la fenêtre du planning, sinon l'ancienne fenêtre. Un script
+// partagé plus ancien (cache du navigateur à moitié à jour) sans openIfAvailable : l'ancienne fenêtre.
+function openAddDocumentsForService() {
+  const project = _norm(document.getElementById('firstColumnDropdown')?.value);
+  if (typeof GristSyntheseDocumentPlanDialog !== 'undefined'
+    && typeof GristSyntheseDocumentPlanDialog?.openIfAvailable === 'function'
+    && GristSyntheseDocumentPlanDialog.openIfAvailable({ project })) return;
+  openUnifiedAddDocumentsDialog();
 }
 
 function populateSecondColumnListbox(selectedValue, preferredValue = null) {

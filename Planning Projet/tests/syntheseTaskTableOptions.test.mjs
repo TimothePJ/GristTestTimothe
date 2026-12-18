@@ -725,3 +725,131 @@ test("double-clic sur une bordure ou flèches du séparateur : un seul changemen
   assert.ok(log.length > 0);
   assert.ok(log.every((entry) => entry === "resize"), log.join(", "));
 });
+
+/* ---------- Cellule Indice : liste déroulante des indices du plan ---------- */
+
+const INDICE_CHOICES = Object.freeze({
+  minimumExclusive: "0",
+  choices: [
+    { value: "A", label: "A — pas encore" },
+    { value: "B", label: "B — diffusé le 16/12/2026" },
+  ],
+});
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+function makeIndiceTable({ offer = INDICE_CHOICES } = {}) {
+  const edits = [];
+  const asked = [];
+  const made = makeTable({
+    onEdit: (id, field, value) => edits.push([id, field, value]),
+    getIndiceChoices: (taskId) => {
+      asked.push(taskId);
+      return offer;
+    },
+  });
+  made.table.render([taskLine({ indice: "A" })], { editable: true });
+  const openIndice = () => {
+    click(made.lineOf("task:1").querySelector(".stt-cell--indice"));
+    return made.host.querySelector("select.stt-input");
+  };
+  return { ...made, edits, asked, openIndice };
+}
+
+test("Indice : la cellule ouvre une liste des choix du contrôleur, plus « Autre… », sur l'indice actuel", () => {
+  const { openIndice, asked } = makeIndiceTable();
+  const select = openIndice();
+  assert.ok(select, "liste déroulante ouverte");
+  assert.deepEqual(asked, [1]);
+  assert.deepEqual(select.children.map((option) => option.textContent), ["A — pas encore", "B — diffusé le 16/12/2026", "Autre…"]);
+  assert.deepEqual(select.children.slice(0, 2).map((option) => option.value), ["A", "B"]);
+  assert.equal(select.value, "A");
+  assert.equal(select.getAttribute("aria-label"), "Indice");
+});
+
+test("Indice : choisir une valeur la valide aussitôt, comme Entrée", async () => {
+  const { openIndice, edits, host } = makeIndiceTable();
+  const select = openIndice();
+  select.value = "B";
+  dispatch(select, "change");
+  await settle();
+  assert.deepEqual(edits, [[1, "indice", "B"]]);
+  assert.equal(host.querySelector(".stt-input"), null);
+});
+
+test("Indice : « Autre… » remplace la liste par le champ texte, validé comme avant", async () => {
+  const { openIndice, edits, host } = makeIndiceTable();
+  const select = openIndice();
+  select.value = select.children.at(-1).value;
+  dispatch(select, "change");
+  assert.equal(host.querySelector("select.stt-input"), null);
+  const input = host.querySelector("input.stt-input");
+  assert.ok(input, "champ texte à la place de la liste");
+  assert.equal(input.value, "A");
+  assert.equal(input.maxLength, 50);
+  assert.deepEqual(edits, [], "rien d'écrit en passant au texte");
+  input.value = "C";
+  dispatch(input, "keydown", { key: "Enter" });
+  await settle();
+  assert.deepEqual(edits, [[1, "indice", "C"]]);
+});
+
+test("Indice : Échap annule ; Tab valide et passe à la Durée ; Maj+Tab revient au N°", async () => {
+  const cancel = makeIndiceTable();
+  const first = cancel.openIndice();
+  first.value = "B";
+  dispatch(first, "keydown", { key: "Escape" });
+  await settle();
+  assert.deepEqual(cancel.edits, []);
+  assert.equal(cancel.host.querySelector(".stt-input"), null);
+
+  const forward = makeIndiceTable();
+  const second = forward.openIndice();
+  second.value = "B";
+  dispatch(second, "keydown", { key: "Tab" });
+  await settle();
+  assert.deepEqual(forward.edits, [[1, "indice", "B"]]);
+  assert.equal(forward.host.querySelector(".stt-input").getAttribute("aria-label"), "Durée");
+
+  const back = makeIndiceTable();
+  dispatch(back.openIndice(), "keydown", { key: "Tab", shiftKey: true });
+  await settle();
+  assert.deepEqual(back.edits, []);
+  assert.equal(back.host.querySelector(".stt-input").getAttribute("aria-label"), "N°");
+});
+
+// Sous Windows, les flèches d'une liste fermée changent la valeur et déclenchent « change » : parcourir
+// au clavier ne valide pas, Entrée (ou Tab, ou la sortie) valide.
+test("Indice : parcourue au clavier, la liste attend Entrée ; « Autre… » choisi au clavier aussi", async () => {
+  const { openIndice, edits, host } = makeIndiceTable();
+  const select = openIndice();
+  dispatch(select, "keydown", { key: "ArrowDown" });
+  select.value = "B";
+  dispatch(select, "change");
+  await settle();
+  assert.deepEqual(edits, []);
+  assert.ok(host.querySelector("select.stt-input"), "toujours ouverte");
+  dispatch(select, "keydown", { key: "ArrowDown" });
+  select.value = select.children.at(-1).value;
+  dispatch(select, "change");
+  assert.ok(host.querySelector("select.stt-input"), "« Autre… » attend Entrée");
+  dispatch(select, "keydown", { key: "Enter" });
+  assert.ok(host.querySelector("input.stt-input"), "Entrée sur « Autre… » : champ texte");
+  assert.deepEqual(edits, []);
+});
+
+test("Indice : Tab sur « Autre… » pas encore ouvert ne l'écrit pas", async () => {
+  const { openIndice, edits } = makeIndiceTable();
+  const select = openIndice();
+  dispatch(select, "keydown", { key: "ArrowDown" });
+  select.value = select.children.at(-1).value;
+  dispatch(select, "change");
+  dispatch(select, "keydown", { key: "Tab" });
+  await settle();
+  assert.deepEqual(edits, []);
+});
+
+test("Indice sans choix du contrôleur : le champ texte de toujours", () => {
+  const { openIndice, host } = makeIndiceTable({ offer: null });
+  assert.equal(openIndice(), null);
+  assert.ok(host.querySelector("input.stt-input"));
+});

@@ -50,7 +50,17 @@ function setup({ rows = planningRows(), accessMode = "editable", applyUserAction
     rows,
     nextFetch: null,
     fetches: [],
+    // Liste de plans du projet (ListePlan_NDC_COF) : lectures comptées à part des tâches ;
+    // `planFailure` : la lecture échoue.
+    planRows: [],
+    planFetches: [],
+    planFailure: null,
     async fetchContextRows(tableName, options) {
+      if (tableName === "ListePlan_NDC_COF") {
+        context.planFetches.push({ options });
+        if (context.planFailure) throw context.planFailure;
+        return context.planRows.map((row) => ({ ...row }));
+      }
       context.fetches.push({ tableName, options });
       if (typeof context.nextFetch === "function") return context.nextFetch();
       return context.rows.map((row) => ({ ...row }));
@@ -1499,4 +1509,172 @@ test("données changées (saisie, puis relecture) : les sections sont rebâties 
   await env.controller.refresh();
   assert.equal(env.taskLine(6).name, "Plans CET indice B");
   assert.equal(env.taskLine(5).durationDays, 11, "les valeurs relues remplacent tout");
+});
+
+/* ---------- Liste d'indices et alignement des cycles (même N° dans un même étage) ---------- */
+
+// Zone Z2A, étage SS1 : trois cycles, chacun avec le plan 2001 (indices 0, A, B ; le cycle 2 est
+// réalisé pour A), plus une tâche sans N° au cycle 1. Le même N° dans l'étage R+1 et dans l'étage SS1
+// d'une autre zone : jamais touchés.
+function indiceRows() {
+  const base = {
+    NomProjet: "HOTEL DIEU", Service: "Synthese", Type_doc: "", Zone: "Zone Z2A", Etage: false, Nature: "", Parent: "",
+    Lien: "", ID2: "", Indice: "", Diff_coffrage: null, Diff_armature: null, Duree_1: 0, Realise: 0, Date_Realise: null,
+  };
+  return [
+    { ...base, id: 10, Taches: "" },
+    { ...base, id: 20, Taches: "SS1", Etage: true },
+    { ...base, id: 21, Taches: "CYCLE 1", Groupe: "SS1", Nature: "Cycle" },
+    { ...base, id: 22, Taches: "CYCLE 2", Groupe: "SS1", Nature: "Cycle" },
+    { ...base, id: 23, Taches: "CYCLE 3", Groupe: "SS1", Nature: "Cycle" },
+    { ...base, id: 31, Taches: "PLAN DE SYNTHESE SS1", Groupe: "SS1", Parent: "21", ID2: "2001", Indice: "0" },
+    { ...base, id: 34, Taches: "VISA", Groupe: "SS1", Parent: "21" },
+    { ...base, id: 32, Taches: "PLAN DE SYNTHESE SS1", Groupe: "SS1", Parent: "22", ID2: "2001", Indice: "A", Realise: 100, Date_Realise: "2026-12-10" },
+    { ...base, id: 33, Taches: "PLAN DE SYNTHESE SS1", Groupe: "SS1", Parent: "23", ID2: " 2001 ", Indice: "B" },
+    { ...base, id: 40, Taches: "R+1", Etage: true },
+    { ...base, id: 41, Taches: "PLAN DE SYNTHESE R+1", Groupe: "R+1", ID2: "2001", Indice: "A" },
+    { ...base, id: 50, Zone: "Zone Z3A", Taches: "SS1", Etage: true },
+    { ...base, id: 51, Zone: "Zone Z3A", Taches: "PLAN DE SYNTHESE SS1", Groupe: "SS1", ID2: "2001", Indice: "A" },
+  ];
+}
+
+// Liste de plans du projet : 2001 diffusé à 0 et à B, C prévu sans date.
+function indicePlanRows() {
+  const base = { Nom_projet: "HOTEL DIEU", Service: "Synthese", NumeroDocument: "2001" };
+  return [
+    { ...base, id: 1, Indice: "0", DateDiffusion: "2026-12-15" },
+    { ...base, id: 2, Indice: "B", DateDiffusion: "2026-12-16" },
+    { ...base, id: 3, Indice: "C", DateDiffusion: null },
+  ];
+}
+
+function setupIndices(options = {}) {
+  const env = setup({ rows: indiceRows(), ...options });
+  env.context.planRows = indicePlanRows();
+  return env;
+}
+
+test("liste d'indices : au-dessus du cycle précédent du même plan, avec les dates de la liste de plans", async () => {
+  const env = setupIndices();
+  await activate(env);
+  assert.ok(env.context.planFetches.length >= 1, "liste de plans lue avec les tâches");
+  assert.deepEqual(env.table.callbacks.getIndiceChoices(32), {
+    minimumExclusive: "0",
+    choices: [
+      { value: "A", label: "A — pas encore" },
+      { value: "B", label: "B — diffusé le 16/12/2026" },
+      { value: "C", label: "C — pas encore" },
+      { value: "D", label: "D — pas encore" },
+      { value: "E", label: "E — pas encore" },
+    ],
+  });
+  // Premier cycle : aucun minimum, la suite part de 0.
+  assert.equal(env.table.callbacks.getIndiceChoices(31).minimumExclusive, null);
+  assert.equal(env.table.callbacks.getIndiceChoices(31).choices[0].label, "0 — diffusé le 15/12/2026");
+});
+
+test("indice choisi : un seul envoi, les cycles suivants alignés, Realise / Date_Realise recalculés, message", async () => {
+  const env = setupIndices();
+  await activate(env);
+  const planFetchesBefore = env.context.planFetches.length;
+  env.table.callbacks.onEdit(31, "indice", "B");
+  // Affiché tout de suite : l'indice choisi, les suivants relevés, l'état réalisé d'après la liste lue.
+  assert.equal(env.taskLine(31).indice, "B");
+  assert.equal(env.taskLine(31).done, true);
+  assert.equal(env.taskLine(32).indice, "C");
+  assert.equal(env.taskLine(32).done, false);
+  assert.equal(env.taskLine(33).indice, "D");
+  await flush();
+  assert.equal(env.context.planFetches.length, planFetchesBefore + 1, "liste de plans relue avant l'écriture");
+  assert.deepEqual(env.context.planFetches.at(-1).options, { forceRefresh: true });
+  assert.equal(env.writes.length, 1, "une seule écriture");
+  assert.deepEqual(env.writes[0], [
+    ["BulkUpdateRecord", "Planning_Projet", [31, 32], {
+      Date_Realise: ["2026-12-16", null],
+      Indice: ["B", "C"],
+      Realise: [100, 0],
+    }],
+    ["UpdateRecord", "Planning_Projet", 33, { Indice: "D" }],
+  ]);
+  assert.equal(env.taskLine(41).indice, "A", "autre étage : jamais touché");
+  assert.equal(env.taskLine(51).indice, "A", "même étage d'une autre zone : jamais touché");
+  assert.equal(env.table.statuses.at(-1).text, "Indices des cycles suivants alignés (C, D).");
+});
+
+test("indice refusé : inférieur ou égal au cycle précédent, rien n'est écrit", async () => {
+  const env = setupIndices();
+  await activate(env);
+  env.table.callbacks.onEdit(32, "indice", "0");
+  await flush();
+  assert.equal(env.writes.length, 0);
+  assert.deepEqual(env.table.statuses.at(-1), { text: "L'indice doit être supérieur à celui du cycle précédent (0).", tone: "error" });
+  assert.equal(env.taskLine(32).indice, "A");
+  // Tapé dans « Autre… » : bords et casse ne comptent pas, même refus.
+  env.table.callbacks.onEdit(33, "indice", " a ");
+  await flush();
+  assert.equal(env.writes.length, 0);
+  assert.equal(env.table.statuses.at(-1).text, "L'indice doit être supérieur à celui du cycle précédent (A).");
+  assert.equal(env.context.planFetches.filter((fetch) => fetch.options?.forceRefresh).length, 0, "rien relu pour un refus");
+});
+
+test("même indice choisi : rien n'est relu ni écrit", async () => {
+  const env = setupIndices();
+  await activate(env);
+  const planFetchesBefore = env.context.planFetches.length;
+  env.table.callbacks.onEdit(32, "indice", "A");
+  await flush();
+  assert.equal(env.writes.length, 0);
+  assert.equal(env.context.planFetches.length, planFetchesBefore);
+});
+
+test("tâche sans N° : la suite normale, sa ligne seule écrite, sans alignement", async () => {
+  const env = setupIndices();
+  await activate(env);
+  assert.deepEqual(env.table.callbacks.getIndiceChoices(34), {
+    minimumExclusive: null,
+    choices: ["0", "A", "B", "C", "D"].map((value) => ({ value, label: `${value} — pas encore` })),
+  });
+  env.table.callbacks.onEdit(34, "indice", "A");
+  await flush();
+  assert.deepEqual(env.writes, [[["UpdateRecord", "Planning_Projet", 34, { Indice: "A" }]]]);
+  assert.notEqual(env.table.statuses.at(-1)?.text, "Indices des cycles suivants alignés (A).");
+});
+
+test("liste de plans illisible : la suite normale, l'indice écrit sans recalcul de Realise", async () => {
+  const env = setupIndices();
+  env.context.planFailure = new Error("ListePlan illisible");
+  await activate(env);
+  assert.deepEqual(env.table.callbacks.getIndiceChoices(32).choices.map((choice) => choice.label), [
+    "A — pas encore", "B — pas encore", "C — pas encore", "D — pas encore", "E — pas encore",
+  ]);
+  env.table.callbacks.onEdit(31, "indice", "B");
+  await flush();
+  assert.deepEqual(env.writes, [[["BulkUpdateRecord", "Planning_Projet", [31, 32, 33], { Indice: ["B", "C", "D"] }]]]);
+  assert.equal(env.taskLine(32).done, true, "état réalisé inchangé, comme dans Grist");
+});
+
+test("liste de plans relue autrement avant l'écriture : c'est la relecture qui fait foi", async () => {
+  const env = setupIndices();
+  await activate(env);
+  // Entre-temps, B n'est plus diffusé et C l'est.
+  env.context.planRows = indicePlanRows().map((row) => (row.Indice === "B"
+    ? { ...row, DateDiffusion: null }
+    : row.Indice === "C" ? { ...row, DateDiffusion: "2026-12-17" } : row));
+  env.table.callbacks.onEdit(31, "indice", "B");
+  assert.equal(env.taskLine(31).done, true, "affiché d'après la liste lue au chargement");
+  await flush();
+  assert.deepEqual(env.writes, [[
+    ["BulkUpdateRecord", "Planning_Projet", [31, 33], { Indice: ["B", "D"] }],
+    ["UpdateRecord", "Planning_Projet", 32, { Indice: "C", Realise: 100, Date_Realise: "2026-12-17" }],
+  ]]);
+  assert.equal(env.taskLine(31).done, false, "état réalisé repris de ce qui a été écrit");
+  assert.equal(env.taskLine(32).done, true);
+});
+
+test("indice effacé (« Autre… » vide) : la tâche seule, rien à aligner", async () => {
+  const env = setupIndices();
+  await activate(env);
+  env.table.callbacks.onEdit(32, "indice", "  ");
+  await flush();
+  assert.deepEqual(env.writes, [[["UpdateRecord", "Planning_Projet", 32, { Indice: "", Realise: 0, Date_Realise: null }]]]);
 });

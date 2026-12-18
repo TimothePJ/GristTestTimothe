@@ -719,7 +719,13 @@
     resetBuilderFields();
   }
 
+  function isPlanDialogActive() {
+    return Boolean(window.GristSyntheseDocumentPlanDialog?.isAvailable?.());
+  }
+
   function openDialog() {
+    // Synthèse : la fenêtre du planning a son propre contrôle de projet.
+    if (window.GristSyntheseDocumentPlanDialog?.openIfAvailable?.({ project: getSelectedProject() })) return;
     const project = getSelectedProject();
     if (!project) {
       alert("Veuillez sélectionner un projet avant d'ajouter des documents.");
@@ -1492,7 +1498,9 @@
     const btn = document.getElementById('btn-ajouter-docs');
     if (btn) {
       // pointerdown déclenche le pré-fetch ~100ms avant le click → données prêtes à l'ouverture
-      btn.addEventListener('pointerdown', () => { prefetchForProject(getSelectedProject()); });
+      btn.addEventListener('pointerdown', () => {
+        if (!isPlanDialogActive()) prefetchForProject(getSelectedProject());
+      });
       btn.addEventListener('click', openDialog);
     }
 
@@ -1501,9 +1509,11 @@
     // Pré-charger dès qu'un projet est sélectionné dans la liste déroulante
     const projectDropdown = document.getElementById('projectDropdown');
     if (projectDropdown) {
-      projectDropdown.addEventListener('change', () => { prefetchForProject(getSelectedProject()); });
+      projectDropdown.addEventListener('change', () => {
+        if (!isPlanDialogActive()) prefetchForProject(getSelectedProject());
+      });
       const initial = getSelectedProject();
-      if (initial) prefetchForProject(initial);
+      if (initial && !isPlanDialogActive()) prefetchForProject(initial);
     }
   }
 

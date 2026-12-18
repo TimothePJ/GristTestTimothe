@@ -345,6 +345,16 @@ function normalizeSyncProjectValue(value, projectIdToName = null) {
   return rawValue;
 }
 
+// Lignes d'un projet, avec la règle de la synchronisation ListePlan : le projet d'une ligne peut
+// arriver comme nom ou comme identifiant de référence (traduit par les configurations de projet).
+export function filterRowsOfProject(rows, projectName, projectConfigs = [], columnNames = ["Nom_projet", "NomProjet"]) {
+  const projectIdToName = buildProjectIdToNameLookup(projectConfigs);
+  const wanted = toText(projectName);
+  return (rows || []).filter((row) => (
+    normalizeSyncProjectValue(getFirstPlanningValue(row, columnNames), projectIdToName) === wanted
+  ));
+}
+
 function normalizeIsoDateValue(value) {
   const parsed = parseDate(value);
   if (parsed) {

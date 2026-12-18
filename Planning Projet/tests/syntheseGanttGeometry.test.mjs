@@ -3,10 +3,14 @@ import assert from "node:assert/strict";
 
 import {
   DAY_MS,
+  DIFFUSION_DOT_RADIUS_PX,
+  LABEL_GAP_PX,
+  MILESTONE_HALF_PX,
   buildGanttLinks,
   buildGanttShapes,
   buildNonWorkingBands,
   createTimeScale,
+  diffusionTitle,
   dayCenter,
   dayEnd,
   dayStart,
@@ -248,4 +252,82 @@ test("limite de fin : repère à la fin du jour limite, forme signalée quand la
     ["endLimit", 4, 300, true],
   ]);
   assert.deepEqual([shapes[4].key, shapes[4].y, shapes[6].y], ["task:1", 0, 52]);
+});
+
+// Trait de diffusion : le jour où l'indice du document lié a été diffusé (Date_Realise), comparé
+// à la fin prévue (au début pour un jalon), au jour calendaire local.
+test("diffusion : trait au centre du jour diffusé, vert à l'heure, rouge en retard, titre jj/mm/aaaa", () => {
+  const task = (doneDate, fields = {}) => line({ key: "task:1", start: day(2026, 12, 1), end: day(2026, 12, 10), doneDate, ...fields });
+  const diffusionOf = (l) => buildGanttShapes([l], createTimeScale({ start: day(2026, 11, 20), end: day(2026, 12, 20), width: 3000 }))
+    .filter((shape) => shape.type === "diffusion");
+  const scale = createTimeScale({ start: day(2026, 11, 20), end: day(2026, 12, 20), width: 3000 });
+  const [onTime] = diffusionOf(task(day(2026, 12, 10)));
+  assert.equal(onTime.tone, "on-time");
+  assert.equal(onTime.x, scale.dateToX(dayCenter(day(2026, 12, 10))));
+  assert.equal(onTime.title, "Diffusé le 10/12/2026 · à l'heure");
+  assert.deepEqual([onTime.row, onTime.key, onTime.y], [0, "task:1", 0]);
+  const [early] = diffusionOf(task(day(2026, 12, 8)));
+  assert.deepEqual([early.tone, early.title], ["on-time", "Diffusé le 08/12/2026 · 2 j d'avance"]);
+  const [late] = diffusionOf(task(new Date(2026, 11, 11, 15)));
+  assert.deepEqual([late.tone, late.title], ["late", "Diffusé le 11/12/2026 · 1 j de retard"]);
+  const [before] = diffusionOf(task(day(2026, 11, 25)));
+  assert.equal(before.tone, "on-time");
+  assert.ok(before.x < scale.dateToX(dayStart(day(2026, 12, 1))));
+  const [milestone] = diffusionOf(line({ key: "task:2", start: day(2026, 12, 10), end: day(2026, 12, 10), isMilestone: true, doneDate: day(2026, 12, 12) }));
+  assert.deepEqual([milestone.tone, milestone.title], ["late", "Diffusé le 12/12/2026 · 2 j de retard"]);
+  const [undated] = diffusionOf(line({ key: "task:3", doneDate: day(2026, 12, 10) }));
+  assert.deepEqual([undated.tone, undated.title], ["neutral", "Diffusé le 10/12/2026"]);
+  assert.equal(diffusionTitle(day(2026, 12, 10), null), "Diffusé le 10/12/2026");
+});
+
+test("diffusion : seulement les tâches diffusées, dans la bande de lignes, par-dessus les barres", () => {
+  const scale = createTimeScale({ start: day(2026, 11, 20), end: day(2026, 12, 20), width: 3000 });
+  const lines = [
+    line({ key: "task:1", start: day(2026, 12, 1), end: day(2026, 12, 10), doneDate: day(2026, 12, 9) }),
+    line({ key: "task:2", start: day(2026, 12, 1), end: day(2026, 12, 10) }),
+    { key: "floor:a", kind: "floor", name: "RDC", start: day(2026, 12, 1), end: day(2026, 12, 10), doneDate: day(2026, 12, 9) },
+    { key: "zone:a", kind: "zone", name: "Z", start: day(2026, 12, 1), end: day(2026, 12, 10), doneDate: day(2026, 12, 9) },
+    { key: "group:a", kind: "group", name: "G", start: day(2026, 12, 1), end: day(2026, 12, 10), doneDate: day(2026, 12, 9) },
+    line({ key: "task:6", start: day(2026, 12, 1), end: day(2026, 12, 10), doneDate: day(2026, 12, 9) }),
+  ];
+  const shapes = buildGanttShapes(lines, scale);
+  assert.deepEqual(shapes.filter((shape) => shape.type === "diffusion").map((shape) => shape.key), ["task:1", "task:6"]);
+  const lastBar = Math.max(...shapes.map((shape, index) => (shape.type === "diffusion" ? -1 : index)));
+  assert.ok(shapes.findIndex((shape) => shape.type === "diffusion") > lastBar);
+  const banded = buildGanttShapes(lines, scale, { rows: { first: 1, last: 4 } });
+  assert.equal(banded.some((shape) => shape.type === "diffusion"), false);
+});
+
+// Diffusion en retard : le trait tombe après la barre, là où commence son nom (ou la date d'un
+// jalon). Le texte commence alors après le trait et son rond ; sinon rien ne bouge.
+test("diffusion en retard : le nom de la barre et la date du jalon commencent après le trait", () => {
+  const shapesOf = (fields) => buildGanttShapes([line({ key: "task:1", name: "Plans", ...fields })], WEEK);
+  const of = (shapes, type) => shapes.find((shape) => shape.type === type);
+  const barOf = (doneDate) => shapesOf({ start: day(2026, 9, 15), end: day(2026, 9, 16), doneDate });
+
+  // Un jour de retard : trait au centre du 17/09 (x = 350), juste après la fin de la barre (x2 = 300).
+  const late = barOf(day(2026, 9, 17));
+  const tick = of(late, "diffusion");
+  const bar = of(late, "taskBar");
+  assert.deepEqual([tick.tone, tick.x, bar.x2], ["late", 350, 300]);
+  assert.equal(bar.labelX, 350 + DIFFUSION_DOT_RADIUS_PX + LABEL_GAP_PX);
+  assert.ok(bar.labelX > tick.x, "le nom commence après le trait");
+
+  // À l'heure, en avance ou sans diffusion : pas de labelX, la barre est celle d'avant.
+  [day(2026, 9, 16), day(2026, 9, 15), undefined].forEach((doneDate) => {
+    const unchanged = of(barOf(doneDate), "taskBar");
+    assert.equal("labelX" in unchanged, false, `diffusion ${doneDate}`);
+    assert.deepEqual([unchanged.x1, unchanged.x2], [100, 300]);
+  });
+
+  // Jalon du 16/09 (x = 250) diffusé le 18/09 : la date commence après le trait (x = 450).
+  const milestoneOf = (doneDate) => shapesOf({ key: "task:2", start: day(2026, 9, 16), end: day(2026, 9, 16), isMilestone: true, doneDate });
+  const lateMilestone = milestoneOf(day(2026, 9, 18));
+  const milestone = of(lateMilestone, "milestone");
+  assert.deepEqual([milestone.x, of(lateMilestone, "diffusion").x], [250, 450]);
+  assert.equal(milestone.dateLabelX, 450 + DIFFUSION_DOT_RADIUS_PX + LABEL_GAP_PX);
+  assert.ok(milestone.dateLabelX > milestone.x + MILESTONE_HALF_PX + LABEL_GAP_PX, "date décalée");
+  [day(2026, 9, 16), day(2026, 9, 14), undefined].forEach((doneDate) => {
+    assert.equal("dateLabelX" in of(milestoneOf(doneDate), "milestone"), false, `jalon, diffusion ${doneDate}`);
+  });
 });

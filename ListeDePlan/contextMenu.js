@@ -864,6 +864,8 @@ function rowMatchesDocumentContext(row, {
   projectId
 }) {
   if (row?.id == null) return false;
+  // Une tâche Synthèse ne se supprime pas en cascade avec son document.
+  if (typeof GristSyntheseTaskLink !== "undefined" && GristSyntheseTaskLink.isSyntheseTaskRow(row)) return false;
   if (!projectColumn || !typeColumn || !designationColumns.length) return false;
   if (
     normalizeContextMenuIdentityText(row[numeroField]) !==
@@ -1122,7 +1124,10 @@ async function supprimerLigne(cell) {
     }
 
     try {
+      // Liens de dates (Synthèse) : la date est aussi supprimée sur les documents liés.
+      const linkedDates = await window.ListePlanDateLinks?.collectForCells([cell], null);
       await grist.docApi.applyUserActions(actions);
+      await window.ListePlanDateLinks?.send(linkedDates);
       if (typeof syncPlanningProjetIndicesFromListeDePlan === "function") {
         await syncPlanningProjetIndicesFromListeDePlan();
       }

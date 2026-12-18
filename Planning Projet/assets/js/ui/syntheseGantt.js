@@ -4,6 +4,7 @@
 // planning : glisser la déplace, Ctrl + molette (ou la molette sur l'échelle) zoome.
 // Lecture seule : les dates se modifient dans le tableau.
 import {
+  DIFFUSION_DOT_RADIUS_PX,
   LABEL_GAP_PX,
   MILESTONE_HALF_PX,
   ROW_HEIGHT_PX,
@@ -30,6 +31,9 @@ const ZONE_CAP_PX = 6;
 const FLOOR_BRACKET_TOP_PX = 8;
 const FLOOR_TICK_PX = 6;
 const LIMIT_INSET_PX = 2;
+// Trait de diffusion : dépasse la barre de 3 px en haut et en bas ; rond de
+// DIFFUSION_DOT_RADIUS_PX (géométrie) en haut.
+const DIFFUSION_OVERHANG_PX = 3;
 const LINK_HEAD_PX = 4;
 // Barres d'un document Structure : coins et marge du libellé de la frise Structure.
 const SEGMENT_RADIUS_PX = 2;
@@ -217,6 +221,19 @@ export function createSyntheseGantt({ headHost, layerHost, interactionHost, rowH
         y2: px(shape.y + rowHeight - LIMIT_INSET_PX),
       })];
     }
+    // Diffusion : trait plein (la limite est pointillée) sur la barre, petit rond en haut, et le
+    // texte de la date et de l'écart en info-bulle.
+    if (shape.type === "diffusion") {
+      const top = middle - TASK_BAR_HEIGHT_PX / 2 - DIFFUSION_OVERHANG_PX;
+      const bottom = middle + TASK_BAR_HEIGHT_PX / 2 + DIFFUSION_OVERHANG_PX;
+      const group = svgElement("g", { class: `stg-diffusion is-${shape.tone}` });
+      group.append(
+        svgElement("title", {}, shape.title),
+        svgElement("line", { class: "stg-diffusion-line", x1: px(shape.x), x2: px(shape.x), y1: px(top), y2: px(bottom) }),
+        svgElement("circle", { class: "stg-diffusion-dot", cx: px(shape.x), cy: px(top), r: DIFFUSION_DOT_RADIUS_PX }),
+      );
+      return [group];
+    }
     if (shape.type === "segments") {
       return [
         ...shape.pieces.map((piece) => drawSegment(piece, shape.y)),
@@ -232,7 +249,8 @@ export function createSyntheseGantt({ headHost, layerHost, interactionHost, rowH
           width: px(shape.x2 - shape.x1),
           height: TASK_BAR_HEIGHT_PX,
         }),
-        svgElement("text", { class: "stg-label", x: px(shape.x2 + LABEL_GAP_PX), y: px(baseline) }, shape.label),
+        // Diffusion en retard : le nom commence après le trait (labelX de la géométrie).
+        svgElement("text", { class: "stg-label", x: px(shape.labelX ?? shape.x2 + LABEL_GAP_PX), y: px(baseline) }, shape.label),
       ];
     }
     if (shape.type === "milestone") {
@@ -253,7 +271,8 @@ export function createSyntheseGantt({ headHost, layerHost, interactionHost, rowH
           y: px(baseline),
           "text-anchor": "end",
         }, shape.label),
-        svgElement("text", { class: "stg-date", x: px(shape.x + half + LABEL_GAP_PX), y: px(baseline) }, shape.dateLabel),
+        // Diffusion en retard : la date commence après le trait (dateLabelX de la géométrie).
+        svgElement("text", { class: "stg-date", x: px(shape.dateLabelX ?? shape.x + half + LABEL_GAP_PX), y: px(baseline) }, shape.dateLabel),
       ];
     }
     // Étage : crochet fin, une patte vers le bas à chaque bout, nom à droite.
@@ -419,7 +438,9 @@ export function createSyntheseGantt({ headHost, layerHost, interactionHost, rowH
   // sous les lignes — le conteneur défilant lui-même — à l'aplomb de la couche, barre de
   // défilement exclue.
   function isGanttEvent(event) {
-    if (isGanttTarget(event.target)) return true;
+    // Trait de diffusion et son rond : seuls éléments de la couche à capter la souris (pour leur
+    // info-bulle) ; ils comptent comme le fond du Gantt à cet endroit.
+    if (isGanttTarget(event.target) || layerHost.contains(event.target)) return true;
     if (event.target !== interactionHost) return false;
     const rect = layerHost.getBoundingClientRect();
     return event.clientX >= rect.left && event.clientX < rect.right;
@@ -463,6 +484,35 @@ export function createSyntheseGantt({ headHost, layerHost, interactionHost, rowH
   interactionHost.addEventListener("pointerup", endDrag);
   interactionHost.addEventListener("pointercancel", endDrag);
   interactionHost.addEventListener("lostpointercapture", endDrag);
+
+  // Clic, double clic, menu contextuel... qui tombent sur un trait de diffusion (ou son rond) : l'évènement est
+  // rejoué sur l'élément qu'il recouvre (cellule de la ligne), comme s'il visait le fond du Gantt.
+  const FORWARDED_EVENTS = ["click", "dblclick", "contextmenu", "auxclick", "mousedown", "mouseup"];
+  FORWARDED_EVENTS.forEach((type) => interactionHost.addEventListener(type, (event) => {
+    if (!layerHost.contains(event.target) || event.forwardedFromDiffusion) return;
+    const below = document.elementsFromPoint(event.clientX, event.clientY).find((element) => !layerHost.contains(element));
+    event.stopPropagation();
+    if (!below) return;
+    const copy = new MouseEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      view: event.view,
+      detail: event.detail,
+      screenX: event.screenX,
+      screenY: event.screenY,
+      clientX: event.clientX,
+      clientY: event.clientY,
+      ctrlKey: event.ctrlKey,
+      shiftKey: event.shiftKey,
+      altKey: event.altKey,
+      metaKey: event.metaKey,
+      button: event.button,
+      buttons: event.buttons,
+    });
+    copy.forwardedFromDiffusion = true;
+    if (!below.dispatchEvent(copy)) event.preventDefault();
+  }));
 
   // Ctrl + molette sur le Gantt, ou molette sur l'échelle : zoom centré sous le curseur, un pas
   // x1,25 par cran. La molette seule sur les lignes garde le défilement vertical du tableau.

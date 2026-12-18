@@ -19,6 +19,8 @@ const collapsedPlanZoneGroups = new Set();
 // n'apparaîtrait qu'après rechargement de la page.
 window.GristServiceContext.watchContextTables(["Projets2"], async () => {
   projetsDictGlobal = null;
+  // Les liens de dates (Synthèse) sont rangés dans Projets2.Codification : relus au prochain geste.
+  window.ListePlanDateLinks?.invalidate?.();
   const projetsDict = await chargerProjetsMap();
   populateDropdown("projectDropdown", Object.keys(projetsDict).sort());
   refreshListeDePlanProjectFromRecords();
@@ -718,6 +720,8 @@ function buildDocumentTextSyncActions({
 
   const matchesBaseContext = (row) => {
     if (row?.id == null) return false;
+    // Une tâche Synthèse se relie au document par son N° : elle ne suit pas le renommage de texte.
+    if (typeof GristSyntheseTaskLink !== "undefined" && GristSyntheseTaskLink.isSyntheseTaskRow(row)) return false;
     if (projectColumn && !matchesProjectValue(row[projectColumn], nomProjet, projectId)) {
       return false;
     }
@@ -914,6 +918,56 @@ function isSynthesePlanningTask(row) {
   return service === "synthese" && !String(row?.Type_doc ?? "").trim() && Boolean(String(row?.Taches ?? row?.Tache ?? "").trim());
 }
 
+// Vrai si un autre document du même projet et du même service porte déjà ce N°, quel que soit son type.
+function findSyntheseNumberConflict(rows, { project, projectId, service, newNumber, excludeIds }) {
+  const wanted = GristDocumentCodification.foldText(newNumber);
+  const excluded = new Set(excludeIds || []);
+  return (rows || []).some((r) =>
+    !excluded.has(r.id) &&
+    normalizeDocumentIdentityText(r.Service) === normalizeDocumentIdentityText(service) &&
+    matchesProjectValue(r.Nom_projet, project, projectId) &&
+    GristDocumentCodification.foldText(r.NumeroDocument) === wanted
+  );
+}
+
+// Actions suivant un changement de N° en Synthèse : tâches du planning reliées et registre de
+// Projets2.Codification (seulement si le N° y figure ; une cellule illisible est laissée telle quelle).
+function buildSyntheseNumberChangeActions({ planningRows, projectRows, project, projectId, service, oldNumber, newNumber }) {
+  const codification = GristDocumentCodification;
+  const actions = [];
+  const renameAction = GristSyntheseTaskLink.buildTaskNumberRenameAction(planningRows, {
+    project,
+    oldNumber,
+    newNumber
+  });
+  if (renameAction) actions.push(renameAction);
+
+  const wantedName = normalizeText(project);
+  const rows = (projectRows || []).filter((row) =>
+    normalizeText(row.Nom_de_projet) === wantedName ||
+    (projectId != null && String(row.id) === String(projectId))
+  );
+  const raw = rows.map((row) => row.Codification).find((value) => normalizeText(value));
+  if (!raw) return actions;
+  const { config, invalid } = codification.getServiceCodification(raw, service);
+  if (invalid || !config) return actions;
+  const oldKey = codification.foldText(oldNumber);
+  const entry = (config.documents || []).find((doc) => codification.foldText(doc.number) === oldKey);
+  if (!entry) return actions;
+  const renamed = codification.renameRegisteredNumber(config, {
+    oldNumber: entry.number,
+    newNumber: normalizeText(newNumber)
+  });
+  const nextRaw = codification.setServiceCodification(raw, service, renamed);
+  const ids = rows.map((row) => row.id);
+  if (ids.length === 1) {
+    actions.push(["UpdateRecord", "Projets2", ids[0], { Codification: nextRaw }]);
+  } else {
+    actions.push(["BulkUpdateRecord", "Projets2", ids, { Codification: ids.map(() => nextRaw) }]);
+  }
+  return actions;
+}
+
 async function syncPlanningProjetIndicesFromListeDePlan() {
   try {
     const planningHelpers = await loadPlanningRealisationHelpers();
@@ -975,7 +1029,17 @@ async function syncPlanningProjetIndicesFromListeDePlan() {
     for (const p of planningRows) {
       const planningId = p.id;
       if (planningId == null) continue;
-      if (isSynthesePlanningTask(p)) continue;
+      if (isSynthesePlanningTask(p)) {
+        // Tâche Synthèse reliée à un document par son N° et son indice : réalisée d'après la liste de plans.
+        if (typeof GristSyntheseTaskLink === "undefined") continue;
+        const taskProject = normalizeProject(p.NomProjet);
+        const documentRows = listeRows.filter((r) => normalizeProject(r.Nom_projet) === taskProject);
+        const linkedUpdate = GristSyntheseTaskLink.computeLinkedTaskUpdate(p, documentRows);
+        if (linkedUpdate) {
+          actions.push(["UpdateRecord", "Planning_Projet", planningId, linkedUpdate]);
+        }
+        continue;
+      }
 
       const planningIdentity = {
         project: normalizeProject(p.NomProjet),
@@ -1760,6 +1824,21 @@ document.addEventListener("focusout", async (e) => {
     matchesProjectValue(r.Nom_projet, nomProjet, projectId)
   );
   if (recordsToUpdate.length === 0) return;
+  const syntheseNumberChange = td.cellIndex === 0 &&
+    typeof GristDocumentCodification !== "undefined" &&
+    typeof GristSyntheseTaskLink !== "undefined" &&
+    GristDocumentCodification.isCodificationService(service);
+  if (syntheseNumberChange && findSyntheseNumberConflict(window.records, {
+    project: nomProjet,
+    projectId,
+    service,
+    newNumber: texte,
+    excludeIds: recordsToUpdate.map((r) => r.id)
+  })) {
+    td.textContent = currentValue;
+    alert(`Le N° ${texte} est déjà utilisé par un autre document de la Synthèse.`);
+    return;
+  }
   const champs = {};
   if (td.cellIndex === 0) {
     champs.NumeroDocument = texte;
@@ -1794,8 +1873,22 @@ document.addEventListener("focusout", async (e) => {
         zone,
         service
       });
+      let syntheseActions = [];
+      if (syntheseNumberChange) {
+        const planningRows = normalizeRows(await grist.docApi.fetchTable("Planning_Projet"));
+        const projectRows = normalizeRows(await grist.docApi.fetchTable("Projets2"));
+        syntheseActions = buildSyntheseNumberChangeActions({
+          planningRows,
+          projectRows,
+          project: nomProjet,
+          projectId,
+          service,
+          oldNumber: numDocument,
+          newNumber: texte
+        });
+      }
       await grist.docApi.applyUserActions(
-        actions.concat(referenceActions, planningActions)
+        actions.concat(referenceActions, planningActions, syntheseActions)
       );
       recordsToUpdate.forEach((record) => {
         if (td.cellIndex === 0) {
@@ -1991,8 +2084,15 @@ async function appliquerDateSurCellules(cells, isoDate, { syncPlanning = true } 
     }
   }
 
+  // Liens de dates (Synthèse) : calculés sur l'état d'avant la saisie, envoyés juste après elle.
+  const linkedDates = await window.ListePlanDateLinks?.collectForCells(
+    visualUpdates.map(({ td }) => td),
+    isoDate
+  );
+
   if (actionsUpsert.length) await applyUserActionsInBatches(actionsUpsert);
   if (actionsDelete.length) await applyUserActionsInBatches(actionsDelete);
+  await window.ListePlanDateLinks?.send(linkedDates);
 
   visualUpdates.forEach(({ td, keepRecordId }) => markDateCellApplied(td, isoDate, keepRecordId));
 
@@ -2084,7 +2184,10 @@ async function supprimerDatesSurCellules(cells, { syncPlanning = true } = {}) {
   if (actions.length === 0) return { deletedCount: 0 };
 
   const clearedCells = uniqueCells.filter((td) => getDateCellRecordIds(td).length > 0);
+  // Liens de dates (Synthèse) : la date est aussi supprimée sur les documents liés.
+  const linkedDates = await window.ListePlanDateLinks?.collectForCells(clearedCells, null);
   await grist.docApi.applyUserActions(actions);
+  await window.ListePlanDateLinks?.send(linkedDates);
   clearedCells.forEach(markDateCellCleared);
 
   if (syncPlanning) {

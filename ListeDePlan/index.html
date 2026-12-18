@@ -8,6 +8,14 @@
   <script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
   <script src="../shared/service-context-core.js"></script>
   <script src="../shared/document-types-core.js"></script>
+  <script src="../shared/document-codification-core.js"></script>
+  <script src="../shared/document-date-links-core.js"></script>
+  <script src="../shared/synthese-task-link-core.js"></script>
+  <script src="../shared/synthese-document-plan-core.js"></script>
+  <script src="../shared/synthese-document-plan-documents.js"></script>
+  <script src="../shared/synthese-document-plan-settings.js"></script>
+  <script src="../shared/synthese-floor-creation.js"></script>
+  <script src="../shared/synthese-document-plan-dialog.js"></script>
   <script src="../shared/grist-service-context.js"></script>
   <script src="liste-plan-sync-relay.js"></script>
 
@@ -17,6 +25,8 @@
   <link rel="stylesheet" href="affichage.css">
   <link rel="stylesheet" href="contextMenu.css">
   <link rel="stylesheet" href="AjouterProjet.css">
+  <link rel="stylesheet" href="../shared/synthese-document-plan-dialog.css">
+  <link rel="stylesheet" href="date-links-dialog.css">
 
   <!-- jsPDF and html2canvas -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
@@ -28,6 +38,8 @@
   <script src="https://npmcdn.com/flatpickr/dist/l10n/fr.js"></script>
   <script src="script.js" defer></script>
   <script src="affichage.js" defer></script>
+  <script src="date-links.js" defer></script>
+  <script src="date-links-dialog.js" defer></script>
   <script src="contextMenu.js" defer></script>
   <script src="AjouterProjet.js" defer></script>
   <script src="AjouterReferenceDocument.js" defer></script>
@@ -83,6 +95,8 @@
 
     <div class="dropdown-container">
       <button id="btn-ajouter-docs">Ajouter documents</button>
+      <button id="btn-parametre" type="button" data-service-context-navigation title="Lier les dates de types de document (même zone, même étage, même indice)" hidden>Paramètre</button>
+      <span id="dateLinksStatus" class="export-status" aria-live="polite"></span>
     </div>
 
     <div class="dropdown-container print-container">

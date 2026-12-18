@@ -46,6 +46,10 @@ export const TASK_COLUMNS = Object.freeze({
   order: "Ordre",
 });
 
+// Colonnes écrites par la synchronisation du planning (hors TASK_COLUMNS : ce ne sont pas des champs saisis ici).
+const REALISE_COLUMN = "Realise";
+const DATE_REALISE_COLUMN = "Date_Realise";
+
 export const NEW_TASK_NAME = "Nouvelle tâche";
 // « Ajouter une réunion » (clic droit) : la réunion du modèle d'étage, ligne bleue (Nature Reunion).
 export const NEW_MEETING_NAME = "REUNION + DIFFUSION SYT";
@@ -284,6 +288,9 @@ export function readTask(row) {
     id2: toText(row?.[TASK_COLUMNS.id2]),
     indice: toText(row?.[TASK_COLUMNS.indice]),
     order: readOrder(row?.[TASK_COLUMNS.order]),
+    // Tâche reliée à un document diffusé (écrite par la synchronisation du planning).
+    done: Number(row?.[REALISE_COLUMN]) >= 100,
+    doneDate: parseGristDate(row?.[DATE_REALISE_COLUMN]),
   };
 }
 
@@ -1165,7 +1172,7 @@ function summaryFields(summary) {
 
 // Champs propres aux tâches et aux groupes, vides sur les lignes de zone et d'étage.
 const NO_GROUP_FIELDS = Object.freeze({
-  groupRowId: null, groupLabel: "", nature: "", link: null, id2: "", indice: "",
+  groupRowId: null, groupLabel: "", nature: "", link: null, id2: "", indice: "", done: false, doneDate: null,
   cyclePath: Object.freeze([]),
 });
 
@@ -1199,6 +1206,8 @@ export function buildRowModel(sections = [], {
     link: task.link || null,
     id2: task.id2 || "",
     indice: task.indice || "",
+    done: Boolean(task.done),
+    doneDate: task.doneDate || null,
     taskId: task.id,
     name: task.name,
     start: task.start,
